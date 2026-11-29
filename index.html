@@ -60,6 +60,14 @@
   .log button { float: right; background: none; border: 0; color: var(--muted); font: inherit; font-size: .85rem; }
   .toast { color: var(--accent); min-height: 1.4em; margin: 10px 0 0; }
   .empty { color: var(--muted); }
+  .qty { display: flex; gap: 10px; }
+  .qf { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  .qf input { min-width: 0; }
+  .qf span { color: var(--muted); }
+  .metrics { list-style: none; padding: 0; margin: 0 0 12px; }
+  .metrics li { padding: 10px 0; border-top: 1px solid var(--line); }
+  .metrics .v { font-size: 1.3rem; }
+  .metrics .n { color: var(--muted); font-size: .85rem; }
 </style>
 </head>
 <body>
@@ -68,12 +76,20 @@
 <p class="sub" id="today"></p>
 
 <div id="form"></div>
-<button class="primary" id="save">Save entry</button>
+<button class="primary" id="save">Save today's entry</button>
 <p class="toast" id="toast" role="status"></p>
 
 <h2>Trend</h2>
 <select id="metric" aria-label="Metric to chart"></select>
 <svg id="chart" viewBox="0 0 300 150" preserveAspectRatio="none" role="img" aria-label="Trend chart"></svg>
+
+<h2>Metrics</h2>
+<ul class="metrics" id="metricsOut"></ul>
+<div class="row">
+  <button class="secondary" id="importMetrics">Import metrics file</button>
+  <button class="secondary" id="removeMetrics">Remove</button>
+</div>
+<input type="file" id="metricsFile" hidden>
 
 <h2>Data</h2>
 <div class="row">
@@ -81,22 +97,65 @@
   <span class="sub" id="count" style="margin:0"></span>
 </div>
 
+<h2>Prompts</h2>
+<p class="sub">Load your own prompts from a prompts.json file (for example in OneDrive). They stay on this phone.</p>
+<div class="row">
+  <button class="secondary" id="importPrompts">Import prompts file</button>
+  <button class="secondary" id="resetPrompts">Reset to defaults</button>
+</div>
+<input type="file" id="promptsFile" accept=".json,application/json" hidden>
+
 <h2>Recent entries</h2>
 <ul class="log" id="log"></ul>
 
 <script>
 /* ============================================================
-   1. EDIT THIS: your prompts.
-   type: 'scale' | 'number' | 'choice' | 'text'
-   showIf: optional function that gets the answers so far.
+   1. Prompts. These are generic defaults. Your real prompts live in a
+   prompts.json file you import from Files (e.g. OneDrive), so they
+   never need to be in this public code.
+   type: 'scale' | 'number' | 'choice' | 'text' | 'quantity'
+   showIf (optional): { id: 'mood', lt: 3 }  (also gt, eq, neq)
    ============================================================ */
-const PROMPTS = [
-  { id: 'mood',     label: 'Mood (1 low, 5 high)', type: 'scale', min: 1, max: 5 },
-  { id: 'mood_why', label: 'What is dragging it down?', type: 'text', showIf: a => a.mood && a.mood < 3 },
-  { id: 'sleep',    label: 'Hours slept', type: 'number', step: 0.5 },
-  { id: 'exercise', label: 'Exercise', type: 'choice', options: ['None', 'Light', 'Hard'] },
-  { id: 'notes',    label: 'Anything else?', type: 'text' },
+const DEFAULT_PROMPTS = [
+  { id: 'mood',  label: 'Mood (1 low, 5 high)', type: 'scale', min: 1, max: 5 },
+  { id: 'notes', label: 'Notes', type: 'text' },
 ];
+const PKEY = 'tracker.prompts.v1';
+function loadPrompts() {
+  try { const p = JSON.parse(localStorage.getItem(PKEY)); if (Array.isArray(p) && p.length) return p; } catch {}
+  return DEFAULT_PROMPTS;
+}
+let PROMPTS = loadPrompts();
+
+function showing(p, a) {
+  const c = p.showIf;
+  if (!c) return true;
+  const v = a[c.id];
+  if (v === undefined) return false;
+  if ('lt' in c && !(v < c.lt)) return false;
+  if ('gt' in c && !(v > c.gt)) return false;
+  if ('eq' in c && v !== c.eq) return false;
+  if ('neq' in c && v === c.neq) return false;
+  return true;
+}
+
+function checkPrompts(list) {
+  if (!Array.isArray(list) || !list.length) return 'The file must contain a list of prompts.';
+  const seen = new Set();
+  for (const [i, p] of list.entries()) {
+    const n = 'Prompt ' + (i + 1);
+    if (!p || typeof p.id !== 'string' || !/^[A-Za-z0-9_]+$/.test(p.id)) return n + ': "id" must use letters, numbers or underscores.';
+    if (p.id === 'ts' || p.id === 'date') return n + ': "ts" and "date" are reserved ids.';
+    if (seen.has(p.id)) return n + ': duplicate id "' + p.id + '".';
+    seen.add(p.id);
+    if (typeof p.label !== 'string' || !p.label) return n + ': missing "label".';
+    if (!['scale', 'number', 'choice', 'text', 'quantity'].includes(p.type)) return n + ': "type" must be scale, number, choice, text or quantity.';
+    if (p.type === 'scale' && !(Number.isInteger(p.min) && Number.isInteger(p.max) && p.max > p.min && p.max - p.min <= 20)) return n + ': a scale needs whole-number "min" and "max".';
+    if (p.type === 'choice' && !(Array.isArray(p.options) && p.options.length)) return n + ': a choice needs a list of "options".';
+    if (p.type === 'quantity' && !(Array.isArray(p.units) && p.units.length && p.units.every(u => u && typeof u.name === 'string' && u.name && typeof u.factor === 'number' && u.factor > 0))) return n + ': a quantity needs "units", each with a "name" and a positive "factor".';
+  }
+  return null;
+}
 
 /* ============================================================
    2. Storage (browser only; export regularly as your backup)
@@ -104,22 +163,62 @@ const PROMPTS = [
 const KEY = 'tracker.entries.v1';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
 const store = (rows) => localStorage.setItem(KEY, JSON.stringify(rows));
+const MKEY = 'tracker.metrics.v1';
+let metricsCode = localStorage.getItem(MKEY) || '';
+
+// Quantity prompts store one number in the smallest unit (factor 1), e.g. minutes.
+// splitQuantity breaks it back into the units for display and editing.
+function splitQuantity(p, total) {
+  const out = p.units.map(() => '');
+  if (typeof total !== 'number') return out;
+  const order = p.units.map((u, i) => i).sort((a, b) => p.units[b].factor - p.units[a].factor);
+  let rem = total;
+  order.forEach((i, k) => {
+    const f = p.units[i].factor;
+    if (k === order.length - 1) { out[i] = Math.round(rem / f * 100) / 100; }
+    else { const n = Math.floor(rem / f + 1e-9); out[i] = n; rem -= n * f; }
+  });
+  return out;
+}
+function fmtVal(p, v) {
+  if (p.type === 'quantity' && typeof v === 'number') {
+    const parts = splitQuantity(p, v);
+    const order = p.units.map((u, i) => i).sort((a, b) => p.units[b].factor - p.units[a].factor);
+    const txt = order.filter(i => parts[i] !== 0 && parts[i] !== '').map(i => parts[i] + ' ' + p.units[i].name).join(' ');
+    return txt || '0 ' + p.units[order[order.length - 1]].name;
+  }
+  if (p.type === 'number' && p.unit) return v + ' ' + p.unit;
+  return v;
+}
+// Local calendar day (YYYY-MM-DD) for a timestamp, so "today" follows your timezone.
+const dayOf = (iso) => {
+  const d = new Date(iso);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+};
 
 /* ============================================================
    3. Form
    ============================================================ */
 const answers = {};
 const $ = (id) => document.getElementById(id);
+let currentDay = dayOf(new Date());
+// Fill the form with today's saved entry (if any) so a second save updates it.
+function loadToday() {
+  for (const k in answers) delete answers[k];
+  currentDay = dayOf(new Date());
+  const t = load().find(r => dayOf(r.ts) === currentDay);
+  if (t) for (const k in t) if (k !== 'ts') answers[k] = t[k];
+}
 const formEl = $('form');
 
 function renderForm() {
   formEl.innerHTML = '';
   for (const p of PROMPTS) {
-    if (p.showIf && !p.showIf(answers)) { delete answers[p.id]; continue; }
+    if (!showing(p, answers)) { delete answers[p.id]; continue; }
     const wrap = document.createElement('div');
     wrap.className = 'q';
     const lab = document.createElement('label');
-    lab.className = 't'; lab.textContent = p.label; wrap.appendChild(lab);
+    lab.className = 't'; lab.textContent = p.type === 'number' && p.unit ? p.label + ' (' + p.unit + ')' : p.label; wrap.appendChild(lab);
 
     if (p.type === 'scale' || p.type === 'choice') {
       const box = document.createElement('div'); box.className = 'opts';
@@ -133,6 +232,26 @@ function renderForm() {
         b.onclick = () => { answers[p.id] = answers[p.id] === v ? undefined : v; renderForm(); };
         box.appendChild(b);
       }
+      wrap.appendChild(box);
+    } else if (p.type === 'quantity') {
+      const box = document.createElement('div'); box.className = 'qty';
+      const parts = splitQuantity(p, answers[p.id]);
+      const inputs = [];
+      p.units.forEach((u, i) => {
+        const f = document.createElement('div'); f.className = 'qf';
+        const inp = document.createElement('input');
+        inp.type = 'number'; inp.min = 0; inp.step = 'any'; inp.inputMode = 'decimal';
+        inp.value = parts[i];
+        inp.setAttribute('aria-label', p.label + ' ' + u.name);
+        inp.oninput = () => {
+          const any = inputs.some(x => x.value !== '');
+          const total = inputs.reduce((sum, x, j) => sum + (Number(x.value) || 0) * p.units[j].factor, 0);
+          answers[p.id] = any ? Math.round(total * 1e4) / 1e4 : undefined;
+        };
+        inputs.push(inp);
+        const span = document.createElement('span'); span.textContent = u.name;
+        f.append(inp, span); box.appendChild(f);
+      });
       wrap.appendChild(box);
     } else {
       const inp = document.createElement('input');
@@ -153,17 +272,21 @@ $('save').onclick = () => {
   const entry = { ts: new Date().toISOString() };
   for (const p of PROMPTS) if (answers[p.id] !== undefined && answers[p.id] !== '') entry[p.id] = answers[p.id];
   if (Object.keys(entry).length === 1) { toast('Answer at least one prompt first.'); return; }
-  const rows = load(); rows.push(entry); store(rows);
-  for (const k in answers) delete answers[k];
-  renderForm(); refresh(); toast('Saved.');
+  const day = dayOf(entry.ts);
+  const rows = load();
+  const i = rows.findIndex(r => dayOf(r.ts) === day);
+  if (i >= 0) rows[i] = entry; else rows.push(entry);
+  store(rows);
+  renderForm(); refresh();
+  toast(i >= 0 ? "Updated today's entry." : 'Saved.');
 };
 
-function toast(msg) { $('toast').textContent = msg; setTimeout(() => { $('toast').textContent = ''; }, 3000); }
+function toast(msg) { $('toast').textContent = msg; setTimeout(() => { $('toast').textContent = ''; }, 6000); }
 
 /* ============================================================
    4. Chart + log
    ============================================================ */
-function numericIds() { return PROMPTS.filter(p => p.type === 'scale' || p.type === 'number').map(p => p.id); }
+function numericIds() { return PROMPTS.filter(p => p.type === 'scale' || p.type === 'number' || p.type === 'quantity').map(p => p.id); }
 
 function drawChart() {
   const id = $('metric').value;
@@ -189,9 +312,9 @@ function renderLog() {
   if (!rows.length) { ul.innerHTML = '<li class="empty">No entries yet. Fill in the prompts above and save.</li>'; return; }
   rows.slice(-10).reverse().forEach(r => {
     const li = document.createElement('li');
-    const parts = PROMPTS.filter(p => r[p.id] !== undefined).map(p => `${p.label.split(' (')[0]}: ${r[p.id]}`);
+    const parts = PROMPTS.filter(p => r[p.id] !== undefined).map(p => `${p.label.split(' (')[0]}: ${fmtVal(p, r[p.id])}`);
     const del = document.createElement('button'); del.textContent = 'Delete';
-    del.onclick = () => { if (confirm('Delete this entry?')) { store(load().filter(x => x.ts !== r.ts)); refresh(); } };
+    del.onclick = () => { if (confirm('Delete this entry?')) { store(load().filter(x => x.ts !== r.ts)); loadToday(); renderForm(); refresh(); } };
     const d = document.createElement('div'); d.className = 'd';
     d.textContent = new Date(r.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
     li.append(del, d, document.createTextNode(parts.join(', ')));
@@ -199,14 +322,15 @@ function renderLog() {
   });
 }
 
-function refresh() { renderLog(); drawChart(); }
+function refresh() { renderLog(); drawChart(); updateMetrics(); }
 
 /* ============================================================
    5. CSV export -> iOS share sheet -> Save to Files -> OneDrive
    ============================================================ */
 function toCSV(rows) {
-  const ids = [...new Set([...PROMPTS.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts');
-  const cols = ['ts', ...ids];
+  const ids = [...new Set([...PROMPTS.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts' && k !== 'date');
+  rows = rows.map(r => ({ date: dayOf(r.ts), ...r }));
+  const cols = ['date', 'ts', ...ids];
   const esc = v => v === undefined ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
   return [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n');
 }
@@ -214,7 +338,7 @@ function toCSV(rows) {
 $('export').onclick = async () => {
   const rows = load();
   if (!rows.length) { toast('Nothing to export yet.'); return; }
-  const name = 'tracker-' + new Date().toISOString().slice(0, 10) + '.csv';
+  const name = 'tracker.csv';
   const file = new File([toCSV(rows)], name, { type: 'text/csv' });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -227,13 +351,111 @@ $('export').onclick = async () => {
 };
 
 /* ============================================================
+   5b. Metrics: your own metric_compute.js runs in a background worker.
+   It must define compute(entries, prompts) and return a list of
+   { label, value, note? }.
+   ============================================================ */
+function runCode(code, cb) {
+  const entries = load().map(r => ({ date: dayOf(r.ts), ...r }));
+  let url, w, finished = false, timer;
+  const finish = (err, out) => {
+    if (finished) return;
+    finished = true; clearTimeout(timer);
+    if (w) w.terminate();
+    if (url) URL.revokeObjectURL(url);
+    cb(err, out);
+  };
+  try {
+    const src = code + '\n;self.onmessage = (e) => { try { postMessage({ ok: true, out: compute(e.data.entries, e.data.prompts) }); } catch (err) { postMessage({ ok: false, error: String(err) }); } };';
+    url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+    w = new Worker(url);
+  } catch (err) { finish(String(err)); return; }
+  timer = setTimeout(() => finish('took longer than 5 seconds.'), 5000);
+  w.onmessage = (e) => e.data.ok ? finish(null, e.data.out) : finish(e.data.error);
+  w.onerror = (e) => finish(e.message || 'could not run the file.');
+  w.postMessage({ entries, prompts: PROMPTS });
+}
+
+function showMetricsError(msg) {
+  const ul = $('metricsOut'); ul.innerHTML = '';
+  const li = document.createElement('li'); li.className = 'n'; li.textContent = 'Metrics file error: ' + msg;
+  ul.appendChild(li);
+}
+
+function showMetrics(out) {
+  const ul = $('metricsOut'); ul.innerHTML = '';
+  if (!Array.isArray(out)) { showMetricsError('compute() must return a list of { label, value } items.'); return; }
+  if (!out.length) { ul.innerHTML = '<li class="n">No results yet.</li>'; return; }
+  for (const m of out) {
+    const li = document.createElement('li');
+    const l = document.createElement('div'); l.textContent = m && m.label != null ? m.label : '';
+    const v = document.createElement('div'); v.className = 'v';
+    let val = m ? m.value : '';
+    if (typeof val === 'number') val = Number.isFinite(val) ? Number(val.toFixed(2)) : '\u2014';
+    v.textContent = val ?? '\u2014';
+    li.append(l, v);
+    if (m && m.note) { const n = document.createElement('div'); n.className = 'n'; n.textContent = m.note; li.appendChild(n); }
+    ul.appendChild(li);
+  }
+}
+
+function updateMetrics() {
+  if (!metricsCode) { $('metricsOut').innerHTML = '<li class="n">No metrics file loaded. Import one to see results here.</li>'; return; }
+  runCode(metricsCode, (err, out) => err ? showMetricsError(err) : showMetrics(out));
+}
+
+/* ============================================================
    6. Init
    ============================================================ */
 $('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 const sel = $('metric');
-numericIds().forEach(id => { const o = document.createElement('option'); o.value = id; o.textContent = PROMPTS.find(p => p.id === id).label.split(' (')[0]; sel.appendChild(o); });
+function buildMetricSelect() {
+  sel.innerHTML = '';
+  numericIds().forEach(id => { const o = document.createElement('option'); o.value = id; const p = PROMPTS.find(x => x.id === id); let t = p.label.split(' (')[0]; if (p.type === 'quantity') t += ' (' + p.units.reduce((a, b) => b.factor < a.factor ? b : a).name + ')'; o.textContent = t; sel.appendChild(o); });
+}
 sel.onchange = drawChart;
-renderForm(); refresh();
+buildMetricSelect();
+
+function applyPrompts() { PROMPTS = loadPrompts(); buildMetricSelect(); loadToday(); renderForm(); refresh(); }
+$('importPrompts').onclick = () => $('promptsFile').click();
+$('promptsFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  let list;
+  try { list = JSON.parse(await f.text()); } catch { toast('Could not read that file. Check that it is valid JSON.'); return; }
+  const err = checkPrompts(list);
+  if (err) { toast(err); return; }
+  localStorage.setItem(PKEY, JSON.stringify(list));
+  applyPrompts(); toast('Loaded ' + list.length + ' prompts.');
+};
+$('importMetrics').onclick = () => $('metricsFile').click();
+$('metricsFile').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const code = await f.text();
+  runCode(code, (err, out) => {
+    if (err) { toast('Metrics file error: ' + err); return; }
+    if (!Array.isArray(out)) { toast('compute() must return a list of { label, value } items.'); return; }
+    metricsCode = code; localStorage.setItem(MKEY, code);
+    showMetrics(out); toast('Metrics file loaded.');
+  });
+};
+$('removeMetrics').onclick = () => {
+  if (!confirm('Remove the metrics file from this phone? Your entries are kept.')) return;
+  metricsCode = ''; localStorage.removeItem(MKEY); updateMetrics();
+};
+$('resetPrompts').onclick = () => {
+  if (!confirm('Go back to the default prompts? Your saved entries are kept.')) return;
+  localStorage.removeItem(PKEY); applyPrompts(); toast('Default prompts restored.');
+};
+loadToday(); renderForm(); refresh();
+// If the app stays open past midnight, start a fresh day when it comes back into view.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && dayOf(new Date()) !== currentDay) {
+    loadToday(); renderForm(); refresh();
+    $('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  }
+});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
