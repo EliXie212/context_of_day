@@ -1,0 +1,7 @@
+{
+  "quantities_of_measure": [
+    { "id": "mood", "label": "Mood (1 low, 5 high)", "type": "scale", "min": 1, "max": 5 },
+    { "id": "sleep", "label": "Sleep", "type": "reading", "unit": "hours", "step": 0.5 },
+    { "id": "notes", "label": "Anything else?", "type": "text" }
+  ]
+}

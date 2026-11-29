@@ -1,0 +1,12 @@
+{
+  "quantities_of_measure": [
+    { "id": "mood", "label": "Mood (1 low, 5 high)", "type": "scale", "min": 1, "max": 5 },
+    { "id": "mood_why", "label": "What is dragging it down?", "type": "text",
+      "showIf": { "id": "mood", "lt": 3 } },
+    { "id": "sleep", "label": "Sleep", "type": "reading", "unit": "hours", "step": 0.5 },
+    { "id": "screen_time", "label": "Screen time", "type": "accumulate", "unit": "min",
+      "input": [ { "name": "h", "factor": 60 }, { "name": "min", "factor": 1 } ] },
+    { "id": "exercise", "label": "Exercise", "type": "choice", "options": ["None", "Light", "Hard"] },
+    { "id": "notes", "label": "Anything else?", "type": "text" }
+  ]
+}
