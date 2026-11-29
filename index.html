@@ -105,7 +105,7 @@
 </div>
 
 <h2>Quantities of measure</h2>
-<p class="sub">Load your own quantities from a quantities_of_measure.json file (for example in OneDrive). They stay on this phone.</p>
+<p class="sub">Load your own quantities from a quantities_of_measure.json file (for example in iCloud Drive, Google Drive, Dropbox or OneDrive). They stay on this phone.</p>
 <div class="row">
   <button class="secondary" id="importPrompts">Import quantities file</button>
   <button class="secondary" id="resetPrompts">Reset to defaults</button>
@@ -576,7 +576,7 @@ function renderLog() {
 function refresh() { renderLog(); drawChart(); updateMetrics(); }
 
 /* ============================================================
-   5. CSV export -> iOS share sheet -> Save to Files -> OneDrive
+   5. CSV export -> iOS share sheet -> Save to Files -> any cloud storage
    ============================================================ */
 function toCSV(rows, plist = PROMPTS) {
   const ids = [...new Set([...plist.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts' && k !== 'date');
