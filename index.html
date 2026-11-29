@@ -63,6 +63,16 @@
   .log .d { color: var(--muted); font-size: .85rem; }
   .log button { float: right; background: none; border: 0; color: var(--muted); font: inherit; font-size: .85rem; }
   .log button.act { color: var(--ink); text-decoration: underline; margin-left: 14px; }
+  .q { padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+  .q .t { font-weight: 600; }
+  .cur { color: var(--muted); font-size: .92rem; margin: 2px 0 8px; }
+  .entry { display: flex; gap: 10px; align-items: center; }
+  .entry .qty { flex: 1; min-width: 0; }
+  .go { font: inherit; font-weight: 600; padding: 10px 18px; background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px; flex: none; }
+  .ctl { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .ctl button { font-size: .85rem; padding: 6px 10px; }
+  .status { min-height: 1.3em; margin-top: 8px; font-size: .92rem; color: var(--accent); }
+  .status button { font: inherit; background: none; border: 0; text-decoration: underline; color: var(--ink); padding: 0 0 0 10px; }
   .toast { color: var(--accent); min-height: 1.4em; margin: 10px 0 0; }
   .empty { color: var(--muted); }
   .qty { display: flex; gap: 10px; }
@@ -106,10 +116,10 @@
 <body>
 
 <h1>Today</h1>
-<p class="sub" id="today"></p>
+<p class="sub" id="today" style="margin-bottom:2px"></p>
+<p class="sub" id="dayNote" style="font-size:.85rem"></p>
 
 <div id="form"></div>
-<button class="primary" id="save">Save today's entry</button>
 <p class="toast" id="toast" role="status"></p>
 
 <h2>Trend</h2>
@@ -298,11 +308,37 @@ function fmtVal(p, v) {
   }
   return v;
 }
-// Local calendar day (YYYY-MM-DD) for a timestamp, so "today" follows your timezone.
+// Local calendar day (YYYY-MM-DD) of a timestamp or Date, in the phone's time zone.
 const dayOf = (iso) => {
   const d = new Date(iso);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 };
+
+// When a new day starts. Set "timezone" and "day_starts_at" in the quantities file.
+// Defaults: the phone's time zone, midnight.
+const SKEY = 'tracker.settings.v1';
+function loadSettings() {
+  try {
+    const x = JSON.parse(localStorage.getItem(SKEY));
+    if (x && typeof x === 'object') return { timezone: x.timezone || null, dayStart: x.dayStart || '00:00' };
+  } catch {}
+  return { timezone: null, dayStart: '00:00' };
+}
+let SETTINGS = loadSettings();
+function calendarDay(d, tz) {
+  if (!tz) return dayOf(d);
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d);
+  const g = (t) => parts.find(x => x.type === t).value;
+  return g('year') + '-' + g('month') + '-' + g('day');
+}
+// The "day" an instant belongs to: shift back by the day-start time, then read the calendar date.
+function logicalDay(d = new Date(), st = SETTINGS) {
+  const [h, m] = st.dayStart.split(':').map(Number);
+  return calendarDay(new Date(d.getTime() - (h * 60 + m) * 60000), st.timezone);
+}
+const todayKey = () => logicalDay();
+// Each entry stores the day it belongs to. Older entries without one use their phone-local date.
+const entryDay = (r) => r.date || dayOf(r.ts);
 
 /* ============================================================
    2b. Changes to quantities: identity check, renames ("replaces"),
@@ -312,7 +348,7 @@ const CKEY = 'tracker.csvlabel.v1';    // last "start_new_csv" label applied
 const AKEY = 'tracker.archives.v1';    // archived entries from earlier CSVs
 const BKEY = 'tracker.backup.v1';      // one-step backup taken before imports
 const RKEY = 'tracker.registry.v1';    // every id ever accepted -> {type, unit, range}
-const SNAP_KEYS = [KEY, PKEY, AKEY, CKEY, RKEY];
+const SNAP_KEYS = [KEY, PKEY, AKEY, CKEY, RKEY, SKEY];
 const loadArchives = () => { try { return JSON.parse(localStorage.getItem(AKEY)) || []; } catch { return []; } };
 
 function snapshot() {
@@ -343,21 +379,40 @@ function loadRegistry() {
   return r;
 }
 
-// Accepts a list, { prompts: [...] }, or { quantities_of_measure: [...], start_new_csv: "label" }.
+function checkSettings(st) {
+  if (st.timezone !== undefined && st.timezone !== null) {
+    if (typeof st.timezone !== 'string') return '"timezone" must be text, like "America/New_York".';
+    try { new Intl.DateTimeFormat('en-US', { timeZone: st.timezone }); }
+    catch { return 'Unknown time zone "' + st.timezone + '". Use a name like America/New_York, or "local".'; }
+  }
+  if (st.dayStart !== undefined && !(typeof st.dayStart === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(st.dayStart))) {
+    return '"day_starts_at" must be a 24-hour time like "00:00" or "12:00".';
+  }
+  return null;
+}
+
+// Accepts a list, or { quantities_of_measure: [...], start_new_csv: "label", timezone, day_starts_at }.
 function parsePromptsFile(data) {
-  if (Array.isArray(data)) return { prompts: data, label: null };
+  if (Array.isArray(data)) return { prompts: data, label: null, settings: {} };
   const list = data && typeof data === 'object' ? (data.quantities_of_measure || data.prompts) : null;
   if (Array.isArray(list)) {
     const l = data.start_new_csv;
     if (l !== undefined && (typeof l !== 'string' || !l.trim())) return { error: '"start_new_csv" must be a text label, like "v2".' };
-    return { prompts: list, label: l ? l.trim() : null };
+    const settings = {};
+    if ('timezone' in data) settings.timezone = data.timezone === 'local' ? null : data.timezone;
+    if ('day_starts_at' in data) settings.dayStart = data.day_starts_at;
+    const err = checkSettings(settings);
+    if (err) return { error: err };
+    return { prompts: list, label: l ? l.trim() : null, settings };
   }
   return { error: 'The file needs a "quantities_of_measure" list.' };
 }
 
 // Works out what an import would do, without changing anything.
 function planImport(parsed) {
-  const today = dayOf(new Date());
+  const next = { ...SETTINGS, ...(parsed.settings || {}) };
+  const settingsChanged = next.timezone !== SETTINGS.timezone || next.dayStart !== SETTINGS.dayStart;
+  const today = logicalDay(new Date(), next);
   const entries = load();
   const registry = loadRegistry();
 
@@ -376,8 +431,8 @@ function planImport(parsed) {
   // 2. Which entries move to an archive.
   const labelNew = !!parsed.label && parsed.label !== localStorage.getItem(CKEY);
   const newCSV = labelNew || breaking;
-  const archived = !newCSV ? [] : breaking ? entries.slice() : entries.filter(r => dayOf(r.ts) < today);
-  const live = (!newCSV ? entries : breaking ? [] : entries.filter(r => dayOf(r.ts) >= today)).map(r => ({ ...r }));
+  const archived = !newCSV ? [] : breaking ? entries.slice() : entries.filter(r => entryDay(r) < today);
+  const live = (!newCSV ? entries : breaking ? [] : entries.filter(r => entryDay(r) >= today)).map(r => ({ ...r }));
 
   // 3. Renames (replaces) on the entries that stay.
   const hadCustom = !!localStorage.getItem(PKEY);
@@ -402,11 +457,11 @@ function planImport(parsed) {
 
   let range = '';
   if (archived.length) {
-    const days = archived.map(r => dayOf(r.ts)).sort();
+    const days = archived.map(r => entryDay(r)).sort();
     range = days[0] === days[days.length - 1] ? days[0] : days[0] + ' to ' + days[days.length - 1];
   }
   return {
-    live, archived, renames, removed, added, warnings, breaking, newCSV, range,
+    live, archived, renames, removed, added, warnings, breaking, newCSV, range, settings: next, settingsChanged,
     label: parsed.label || 'auto ' + today,
     count: parsed.prompts.length,
     changesData: warnings.length > 0 || renames.some(r => r.moved > 0) || archived.length > 0,
@@ -432,6 +487,7 @@ function describePlan(plan) {
   }
   if (plan.removed.length) L.push('\u2022 Not in the file anymore: ' + plan.removed.join(', ') + ' (old data is kept)');
   if (plan.added.length) L.push('\u2022 New: ' + plan.added.join(', '));
+  if (plan.settingsChanged) L.push('\u2022 A new day starts at ' + plan.settings.dayStart + ' (' + (plan.settings.timezone || "this phone's time zone") + '). Entries already saved keep their dates.');
   L.push('', 'A backup is saved first, so you can undo.');
   return L.join('\n');
 }
@@ -443,6 +499,7 @@ function summaryLine(plan) {
   if (plan.archived.length) bits.push(plan.archived.length + ' entries archived.');
   if (plan.added.length) bits.push('New: ' + plan.added.join(', ') + '.');
   if (plan.removed.length) bits.push('Not in file: ' + plan.removed.join(', ') + '.');
+  if (plan.settingsChanged) bits.push('Day starts at ' + plan.settings.dayStart + (plan.settings.timezone ? ' ' + plan.settings.timezone : '') + '.');
   return bits.join(' ');
 }
 
@@ -460,6 +517,7 @@ function applyImport(plan, parsed) {
   if (parsed.label) localStorage.setItem(CKEY, parsed.label);
   localStorage.setItem(RKEY, JSON.stringify(registry));
   store(plan.live);
+  SETTINGS = plan.settings; localStorage.setItem(SKEY, JSON.stringify(SETTINGS));
   localStorage.setItem(PKEY, JSON.stringify(parsed.prompts));
   applyPrompts(); renderArchives();
 }
@@ -530,124 +588,215 @@ function barScale(series) {
 const fmtNum = (v) => String(Number(v.toFixed(2)));
 
 /* ============================================================
-   3. Form
+   3. Today's quantities. Each one has its own action: accumulate
+   quantities have Add, the others have Save/Update (or a tap), and every
+   action confirms with a message. Typing that was not saved yet is kept
+   as a draft and is saved automatically when the day changes.
    ============================================================ */
-const answers = {};      // what is typed in the form right now
-const todayTotals = {};  // accumulate totals already saved today
-const setMode = {};      // accumulate ids being edited as a new total instead of an addition
 const $ = (id) => document.getElementById(id);
-let currentDay = dayOf(new Date());
-// Fill the form with today's saved entry (if any) so a second save updates it.
-function loadToday() {
-  for (const o of [answers, todayTotals, setMode]) for (const k in o) delete o[k];
-  currentDay = dayOf(new Date());
-  const t = load().find(r => dayOf(r.ts) === currentDay);
-  if (!t) return;
-  for (const k in t) {
-    if (k === 'ts') continue;
-    const p = PROMPTS.find(x => x.id === k);
-    if (p && p.type === 'accumulate') todayTotals[k] = t[k]; else answers[k] = t[k];
-  }
-}
+const todayVals = {};   // what is saved for today, by quantity id
+const drafts = {};      // typed but not saved yet
+const setMode = {};     // accumulate ids being set as a total instead of added to
+const cardMsg = {};     // last confirmation message per quantity
+const lastAdd = {};     // for undoing the most recent add
+const DKEY = 'tracker.drafts.v1';
+let currentDay = todayKey();
 const formEl = $('form');
+const round4 = (x) => Math.round(x * 1e4) / 1e4;
+
+function readDay(day) { return load().find(r => entryDay(r) === day); }
+function reloadSaved() {
+  for (const k in todayVals) delete todayVals[k];
+  const t = readDay(currentDay);
+  if (t) for (const k in t) if (k !== 'ts' && k !== 'date') todayVals[k] = t[k];
+}
+function saveDrafts() { localStorage.setItem(DKEY, JSON.stringify({ day: currentDay, values: drafts, setMode })); }
+function setDraft(id, v) { if (v === undefined) delete drafts[id]; else drafts[id] = v; saveDrafts(); }
+// Start (or restart) the current day: nothing typed, everything back to its default.
+function loadToday() {
+  for (const o of [drafts, setMode, cardMsg, lastAdd]) for (const k in o) delete o[k];
+  currentDay = todayKey();
+  reloadSaved();
+  saveDrafts();
+}
+
+// One entry per day. A value of undefined removes it; a day with no values keeps no row.
+function writeValue(id, value, day = todayKey()) {
+  const rows = load();
+  const i = rows.findIndex(r => entryDay(r) === day);
+  const entry = i >= 0 ? { ...rows[i] } : {};
+  entry.date = day; entry.ts = new Date().toISOString();
+  if (value === undefined) delete entry[id]; else entry[id] = value;
+  const empty = Object.keys(entry).every(k => k === 'ts' || k === 'date');
+  if (empty) { if (i >= 0) rows.splice(i, 1); }
+  else if (i >= 0) rows[i] = entry; else rows.push(entry);
+  store(rows);
+}
+
+// Saves drafts for a finished day. Accumulate drafts are added, the rest replace the value.
+function autoSave(day, values, modes) {
+  let n = 0;
+  for (const p of PROMPTS) {
+    const v = values[p.id];
+    if (v === undefined) continue;
+    if (p.type === 'accumulate' && !modes[p.id]) {
+      const row = readDay(day);
+      writeValue(p.id, round4(((row && row[p.id]) || 0) + v), day);
+    } else writeValue(p.id, v, day);
+    n++;
+  }
+  return n;
+}
+function readDraftStore() { try { return JSON.parse(localStorage.getItem(DKEY)); } catch { return null; } }
+function adoptDrafts(d) {
+  if (!d || !d.values || !Object.keys(d.values).length) return 0;
+  if (d.day === currentDay) { Object.assign(drafts, d.values); Object.assign(setMode, d.setMode || {}); saveDrafts(); return 0; }
+  return autoSave(d.day, d.values, d.setMode || {});
+}
+
+function setStatus(id, text, undo) { cardMsg[id] = { text, undo: !!undo }; }
+function afterWrite(id) {
+  delete drafts[id]; setMode[id] = false;
+  saveDrafts(); reloadSaved(); renderForm(); refresh();
+}
+const shown = (p, v) => (v === undefined ? String(defaultOf(p)) : String(fmtVal(p, v)));
+
+function addAmount(p, amt) {
+  const prev = todayVals[p.id];
+  const total = round4((prev || 0) + amt);
+  writeValue(p.id, total);
+  lastAdd[p.id] = { prev, total };
+  setStatus(p.id, 'Added ' + fmtVal(p, amt) + '. Total today: ' + fmtVal(p, total) + '.', true);
+  afterWrite(p.id);
+}
+function undoAdd(p) {
+  const la = lastAdd[p.id];
+  if (!la || todayVals[p.id] !== la.total) { setStatus(p.id, 'Nothing to undo.'); renderForm(); return; }
+  writeValue(p.id, la.prev); delete lastAdd[p.id];
+  setStatus(p.id, 'Undid the last add. Total today: ' + shown(p, la.prev) + '.');
+  afterWrite(p.id);
+}
+function saveValue(p, v) {
+  const prev = todayVals[p.id];
+  writeValue(p.id, v);
+  const total = p.type === 'accumulate';
+  setStatus(p.id, prev === undefined ? (total ? 'Total set to ' : 'Saved ') + fmtVal(p, v) + '.'
+    : prev === v ? 'No change. Still ' + fmtVal(p, v) + '.'
+    : (total ? 'Total changed' : 'Changed') + ' from ' + fmtVal(p, prev) + ' to ' + fmtVal(p, v) + '.');
+  afterWrite(p.id);
+}
+function clearValue(p) {
+  const prev = todayVals[p.id];
+  writeValue(p.id, undefined);
+  setStatus(p.id, 'Cleared (was ' + fmtVal(p, prev) + '). Back to ' + defaultOf(p) + '.');
+  afterWrite(p.id);
+}
+
+function mkBtn(text, cls, fn) { const b = document.createElement('button'); b.type = 'button'; b.className = cls; b.textContent = text; b.onclick = fn; return b; }
+function numberBoxes(p, initial, onDraft, onEnter) {
+  const units = unitsOf(p);
+  const parts = splitUnits(units, initial);
+  const box = document.createElement('div'); box.className = 'qty';
+  const inputs = [];
+  units.forEach((u, i) => {
+    const f = document.createElement('div'); f.className = 'qf';
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.min = 0; inp.step = units.length === 1 && p.step ? p.step : 'any'; inp.inputMode = 'decimal';
+    inp.value = parts[i];
+    inp.setAttribute('aria-label', p.label + (u.name ? ' ' + u.name : ''));
+    inp.oninput = () => {
+      const any = inputs.some(x => x.value !== '');
+      const total = inputs.reduce((sum, x, j) => sum + (Number(x.value) || 0) * units[j].factor, 0);
+      onDraft(any ? round4(total) : undefined);
+    };
+    inp.onkeydown = (e) => { if (e.key === 'Enter') onEnter(); };
+    inputs.push(inp);
+    const span = document.createElement('span'); span.textContent = u.name;
+    f.append(inp, span); box.appendChild(f);
+  });
+  return box;
+}
+
+function renderCard(p) {
+  const card = document.createElement('div'); card.className = 'q';
+  const t = document.createElement('div'); t.className = 't'; t.id = 't_' + p.id; t.textContent = p.label; card.appendChild(t);
+  const has = todayVals[p.id] !== undefined;
+  const cur = document.createElement('div'); cur.className = 'cur';
+  cur.textContent = (p.type === 'accumulate' ? 'Total today: ' : 'Current: ') + shown(p, todayVals[p.id]);
+  card.appendChild(cur);
+  const ctl = document.createElement('div'); ctl.className = 'ctl';
+
+  if (p.type === 'scale' || p.type === 'choice') {
+    const box = document.createElement('div'); box.className = 'opts'; box.setAttribute('role', 'group'); box.setAttribute('aria-labelledby', 't_' + p.id);
+    const values = p.type === 'scale' ? Array.from({ length: p.max - p.min + 1 }, (_, i) => p.min + i) : p.options;
+    for (const v of values) {
+      const b = document.createElement('button'); b.type = 'button'; b.textContent = v;
+      b.setAttribute('aria-pressed', String(todayVals[p.id] === v));
+      b.onclick = () => { if (todayVals[p.id] !== v) saveValue(p, v); };
+      box.appendChild(b);
+    }
+    card.appendChild(box);
+  } else if (p.type === 'reading' || p.type === 'accumulate') {
+    const acc = p.type === 'accumulate', setting = acc && setMode[p.id];
+    const initial = acc && !setting ? drafts[p.id] : (drafts[p.id] ?? todayVals[p.id]);
+    const act = () => {
+      const v = drafts[p.id];
+      if (v === undefined) { setStatus(p.id, acc && !setting ? 'Enter an amount to add.' : 'Enter a value first.'); renderForm(); return; }
+      if (acc && !setting) { if (v <= 0) { setStatus(p.id, 'Enter an amount above 0.'); renderForm(); return; } addAmount(p, v); }
+      else saveValue(p, v);
+    };
+    const row = document.createElement('div'); row.className = 'entry';
+    row.append(numberBoxes(p, initial, (v) => setDraft(p.id, v), act), mkBtn(acc ? (setting ? 'Set total' : 'Add') : (has ? 'Update' : 'Save'), 'go', act));
+    card.appendChild(row);
+    if (acc && has) ctl.appendChild(mkBtn(setting ? 'Add instead' : 'Set total instead', 'secondary', () => { setMode[p.id] = !setMode[p.id]; delete drafts[p.id]; saveDrafts(); renderForm(); }));
+  } else {
+    const inp = document.createElement('input'); inp.type = 'text';
+    inp.value = drafts[p.id] ?? todayVals[p.id] ?? '';
+    inp.setAttribute('aria-labelledby', 't_' + p.id);
+    const act = () => {
+      const v = drafts[p.id];
+      if (v === undefined) { setStatus(p.id, 'Type something first.'); renderForm(); return; }
+      saveValue(p, v);
+    };
+    inp.oninput = () => setDraft(p.id, inp.value.trim() === '' ? undefined : inp.value);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') act(); };
+    const row = document.createElement('div'); row.className = 'entry';
+    row.append(inp, mkBtn(has ? 'Update' : 'Save', 'go', act));
+    card.appendChild(row);
+  }
+  if (has) ctl.appendChild(mkBtn('Clear', 'secondary', () => clearValue(p)));
+  if (ctl.children.length) card.appendChild(ctl);
+
+  const st = document.createElement('div'); st.className = 'status'; st.setAttribute('role', 'status'); st.setAttribute('aria-live', 'polite');
+  const msg = cardMsg[p.id];
+  if (msg) {
+    st.textContent = msg.text;
+    const la = lastAdd[p.id];
+    if (msg.undo && la && todayVals[p.id] === la.total) st.appendChild(mkBtn('Undo', '', () => undoAdd(p)));
+  }
+  card.appendChild(st);
+  return card;
+}
 
 function renderForm() {
   formEl.innerHTML = '';
-  for (const p of PROMPTS) {
-    if (!showing(p, answers)) { delete answers[p.id]; continue; }
-    const wrap = document.createElement('div');
-    wrap.className = 'q';
-    const lab = document.createElement('label');
-    lab.className = 't'; lab.textContent = p.label; wrap.appendChild(lab);
-
-    if (p.type === 'scale' || p.type === 'choice') {
-      const box = document.createElement('div'); box.className = 'opts';
-      const values = p.type === 'scale'
-        ? Array.from({ length: p.max - p.min + 1 }, (_, i) => p.min + i)
-        : p.options;
-      for (const v of values) {
-        const b = document.createElement('button');
-        b.type = 'button'; b.textContent = v;
-        b.setAttribute('aria-pressed', answers[p.id] === v);
-        b.onclick = () => { answers[p.id] = answers[p.id] === v ? undefined : v; renderForm(); };
-        box.appendChild(b);
-      }
-      wrap.appendChild(box);
-    } else if (p.type === 'reading' || p.type === 'accumulate') {
-      const units = unitsOf(p);
-      const acc = p.type === 'accumulate';
-      if (acc) {
-        const note = document.createElement('div'); note.className = 'sub'; note.style.margin = '0 0 8px';
-        note.textContent = todayTotals[p.id] !== undefined ? 'So far today: ' + fmtVal(p, todayTotals[p.id]) : 'Nothing logged yet today.';
-        wrap.appendChild(note);
-        lab.textContent = p.label + (setMode[p.id] ? ' (set new total)' : ' (add)');
-      }
-      const initial = acc && setMode[p.id] ? (answers[p.id] ?? todayTotals[p.id]) : answers[p.id];
-      const parts = splitUnits(units, initial);
-      const box = document.createElement('div'); box.className = 'qty';
-      const inputs = [];
-      units.forEach((u, i) => {
-        const f = document.createElement('div'); f.className = 'qf';
-        const inp = document.createElement('input');
-        inp.type = 'number'; inp.min = 0; inp.step = units.length === 1 && p.step ? p.step : 'any'; inp.inputMode = 'decimal';
-        inp.value = parts[i];
-        inp.setAttribute('aria-label', p.label + (u.name ? ' ' + u.name : ''));
-        inp.oninput = () => {
-          const any = inputs.some(x => x.value !== '');
-          const total = inputs.reduce((sum, x, j) => sum + (Number(x.value) || 0) * units[j].factor, 0);
-          answers[p.id] = any ? Math.round(total * 1e4) / 1e4 : undefined;
-        };
-        inputs.push(inp);
-        const span = document.createElement('span'); span.textContent = u.name;
-        f.append(inp, span); box.appendChild(f);
-      });
-      wrap.appendChild(box);
-      if (acc && todayTotals[p.id] !== undefined) {
-        const tg = document.createElement('button'); tg.type = 'button'; tg.className = 'secondary'; tg.style.marginTop = '8px';
-        tg.textContent = setMode[p.id] ? 'Add instead' : 'Set total instead';
-        tg.onclick = () => { setMode[p.id] = !setMode[p.id]; delete answers[p.id]; renderForm(); };
-        wrap.appendChild(tg);
-      }
-    } else {
-      const inp = document.createElement('input');
-      inp.type = p.type === 'number' ? 'number' : 'text';
-      if (p.type === 'number') { inp.step = p.step || 1; inp.inputMode = 'decimal'; }
-      inp.value = answers[p.id] ?? '';
-      inp.oninput = () => {
-        answers[p.id] = p.type === 'number' ? (inp.value === '' ? undefined : Number(inp.value)) : inp.value;
-      };
-      lab.htmlFor = inp.id = 'f_' + p.id;
-      wrap.appendChild(inp);
-    }
-    formEl.appendChild(wrap);
-  }
+  for (const p of PROMPTS) if (showing(p, todayVals)) formEl.appendChild(renderCard(p));
 }
 
-// Builds today's entry from the form. Accumulate quantities add to today's saved total.
-function buildEntry() {
-  const entry = { ts: new Date().toISOString() };
-  for (const p of PROMPTS) {
-    if (p.type === 'accumulate') {
-      const base = todayTotals[p.id], amt = answers[p.id];
-      let val = base;
-      if (amt !== undefined) val = setMode[p.id] ? amt : (base || 0) + amt;
-      if (val !== undefined) entry[p.id] = Math.round(val * 1e4) / 1e4;
-    } else if (answers[p.id] !== undefined && answers[p.id] !== '') entry[p.id] = answers[p.id];
-  }
-  return entry;
+function renderToday() {
+  $('today').textContent = parseDay(currentDay).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+  $('dayNote').textContent = 'A new day starts at ' + SETTINGS.dayStart + ' (' + (SETTINGS.timezone || "this phone's time zone") + ').';
 }
 
-$('save').onclick = () => {
-  const entry = buildEntry();
-  if (Object.keys(entry).length === 1) { toast('Answer at least one quantity first.'); return; }
-  const day = dayOf(entry.ts);
-  const rows = load();
-  const i = rows.findIndex(r => dayOf(r.ts) === day);
-  if (i >= 0) rows[i] = entry; else rows.push(entry);
-  store(rows);
-  loadToday(); renderForm(); refresh();
-  toast(i >= 0 ? "Updated today's entry." : 'Saved.');
-};
+// Called every few seconds and whenever the app comes back into view.
+function checkRollover() {
+  const day = todayKey();
+  if (day === currentDay) return;
+  const old = currentDay;
+  const n = autoSave(old, drafts, setMode);
+  loadToday(); renderToday(); renderForm(); refresh();
+  toast('New day. ' + (n ? n + (n === 1 ? ' unsaved entry' : ' unsaved entries') + ' from ' + old + ' saved automatically. ' : '') + 'Everything is back to its default.');
+}
 
 function toast(msg) { $('toast').textContent = msg; setTimeout(() => { $('toast').textContent = ''; }, 6000); }
 
@@ -677,14 +826,14 @@ function renderLog() {
   const rows = load();
   $('count').textContent = rows.length + (rows.length === 1 ? ' entry' : ' entries');
   const ul = $('log'); ul.innerHTML = '';
-  if (!rows.length) { ul.innerHTML = '<li class="empty">No entries yet. Fill in the prompts above and save.</li>'; return; }
+  if (!rows.length) { ul.innerHTML = '<li class="empty">No entries yet. Add or save a quantity above.</li>'; return; }
   rows.slice(-10).reverse().forEach(r => {
     const li = document.createElement('li');
     const parts = PROMPTS.filter(p => r[p.id] !== undefined).map(p => `${p.label.split(' (')[0]}: ${fmtVal(p, r[p.id])}`);
     const del = document.createElement('button'); del.textContent = 'Delete';
-    del.onclick = () => { if (confirm('Delete this entry?')) { store(load().filter(x => x.ts !== r.ts)); loadToday(); renderForm(); refresh(); } };
+    del.onclick = () => { if (confirm('Delete this entry?')) { store(load().filter(x => x.ts !== r.ts)); reloadSaved(); renderForm(); refresh(); } };
     const d = document.createElement('div'); d.className = 'd';
-    d.textContent = new Date(r.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    d.textContent = parseDay(entryDay(r)).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ' \u00b7 updated ' + new Date(r.ts).toLocaleTimeString([], { timeStyle: 'short' });
     li.append(del, d, document.createTextNode(parts.join(', ')));
     ul.appendChild(li);
   });
@@ -697,7 +846,7 @@ function refresh() { renderLog(); drawChart(); updateMetrics(); }
    ============================================================ */
 function toCSV(rows, plist = PROMPTS) {
   const ids = [...new Set([...plist.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts' && k !== 'date');
-  rows = rows.map(r => ({ date: dayOf(r.ts), ...r }));
+  rows = rows.map(r => ({ ...r, date: entryDay(r) }));
   const byId = Object.fromEntries(plist.map(p => [p.id, p]));
   const head = (c) => { const p = byId[c]; return p && (p.type === 'accumulate' || p.type === 'reading') && p.unit ? c + ' (' + p.unit + ')' : c; };
   const cols = ['date', 'ts', ...ids];
@@ -729,7 +878,7 @@ function renderArchives() {
   $('archivesBox').hidden = !arch.length;
   const ul = $('archives'); ul.innerHTML = '';
   arch.forEach((a, i) => {
-    const days = a.entries.map(r => dayOf(r.ts)).sort();
+    const days = a.entries.map(r => entryDay(r)).sort();
     const first = days[0], last = days[days.length - 1];
     const li = document.createElement('li');
     const del = document.createElement('button'); del.className = 'act'; del.textContent = 'Delete';
@@ -765,8 +914,8 @@ function updateUndo() {
    entries are already limited to the date range picked in the calendar.
    ============================================================ */
 function currentView() {
-  const all = load().map(r => ({ date: dayOf(r.ts), ...r })).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-  return buildView(viewState, all, dayOf(new Date()));
+  const all = load().map(r => ({ ...r, date: entryDay(r) })).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return buildView(viewState, all, todayKey());
 }
 
 function runCode(code, cb) {
@@ -895,7 +1044,7 @@ function updateMetrics() {
 }
 
 /* ----- calendar ----- */
-let calMonth = (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; })();
+let calMonth = (() => { const d = parseDay(todayKey()); return { y: d.getFullYear(), m: d.getMonth() }; })();
 let picking = false;   // true after the first tap, while waiting for the end of a range
 
 function viewLabel() {
@@ -904,16 +1053,16 @@ function viewLabel() {
 function renderCal() {
   const first = new Date(calMonth.y, calMonth.m, 1, 12);
   $('calTitle').textContent = first.toLocaleDateString([], { month: 'long', year: 'numeric' });
-  const now = new Date();
-  $('calNext').disabled = calMonth.y * 12 + calMonth.m >= now.getFullYear() * 12 + now.getMonth();
+  const tk = parseDay(todayKey());
+  $('calNext').disabled = calMonth.y * 12 + calMonth.m >= tk.getFullYear() * 12 + tk.getMonth();
   const grid = $('calGrid'); grid.innerHTML = '';
   for (const w of ['S', 'M', 'T', 'W', 'T', 'F', 'S']) {
     const c = document.createElement('div'); c.className = 'dow'; c.textContent = w; c.setAttribute('aria-hidden', 'true'); grid.appendChild(c);
   }
   for (let i = 0; i < first.getDay(); i++) grid.appendChild(document.createElement('div'));
   const dim = new Date(calMonth.y, calMonth.m + 1, 0).getDate();
-  const logged = new Set(load().map(r => dayOf(r.ts)));
-  const today = dayOf(now);
+  const logged = new Set(load().map(r => entryDay(r)));
+  const today = todayKey();
   const ranged = viewState.mode === 'range';
   for (let d = 1; d <= dim; d++) {
     const ds = dayOf(new Date(calMonth.y, calMonth.m, d, 12));
@@ -950,7 +1099,7 @@ function pickDay(ds) {
   afterViewChange(false);
 }
 function setPreset(kind) {
-  const today = dayOf(new Date());
+  const today = todayKey();
   picking = false;
   if (kind === 'all') { viewState.mode = 'all'; viewState.from = viewState.to = null; }
   else {
@@ -973,7 +1122,6 @@ function initCalendar() {
 /* ============================================================
    6. Init
    ============================================================ */
-$('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
 const sel = $('metric');
 function buildMetricSelect() {
   sel.innerHTML = '';
@@ -996,6 +1144,7 @@ $('promptsFile').onchange = async (e) => {
   const plan = planImport(parsed);
   if (plan.changesData && !confirm(describePlan(plan))) { toast('Import cancelled. Nothing changed.'); return; }
   applyImport(plan, parsed);
+  renderToday();
   toast(summaryLine(plan));
 };
 $('undoImport').onclick = () => {
@@ -1006,7 +1155,8 @@ $('undoImport').onclick = () => {
   if (!confirm('Restore prompts and entries to how they were before the import on ' + when + '?\n\nEntries you saved or edited since then will be lost, so export first if unsure.')) return;
   for (const k of SNAP_KEYS) { const v = snap.items[k]; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
   localStorage.removeItem(BKEY);
-  applyPrompts(); renderArchives(); updateUndo(); toast('Import undone.');
+  SETTINGS = loadSettings();
+  applyPrompts(); renderToday(); renderArchives(); updateUndo(); toast('Import undone.');
 };
 $('importMetrics').onclick = () => $('metricsFile').click();
 $('metricsFile').onchange = async (e) => {
@@ -1028,14 +1178,15 @@ $('resetPrompts').onclick = () => {
   if (!confirm('Go back to the default prompts? Your saved entries are kept.')) return;
   snapshot(); localStorage.removeItem(PKEY); applyPrompts(); toast('Default prompts restored.');
 };
-initCalendar(); loadToday(); renderForm(); refresh(); renderArchives(); updateUndo();
-// If the app stays open past midnight, start a fresh day when it comes back into view.
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && dayOf(new Date()) !== currentDay) {
-    loadToday(); renderForm(); refresh();
-    $('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
-  }
-});
+const pendingDrafts = readDraftStore();
+initCalendar(); loadToday();
+const autoSaved = adoptDrafts(pendingDrafts);
+renderToday(); renderForm(); refresh(); renderArchives(); updateUndo();
+if (autoSaved) toast(autoSaved + (autoSaved === 1 ? ' unsaved entry' : ' unsaved entries') + ' from the previous day saved automatically.');
+// A new day starts while the app is open, or while it was in the background.
+setInterval(checkRollover, 15000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) checkRollover(); });
+window.addEventListener('pageshow', checkRollover);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 </script>
 </body>
