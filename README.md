@@ -7,7 +7,7 @@ Data (both what types of numbers and measurements) stays on your phone; you back
 
 You don't need your own repo or a GitHub account. Open this link in **Safari on your iPhone** and tap **Share → Add to Home Screen**:
 
-**https://YOUR-USERNAME.github.io/YOUR-REPO/**
+**https://elixie212.github.io/context_of_day/**
 
 Then go straight to [section 2](#2-set-up-quantities-of-measure). Everything you enter, import, and export stays on your own phone and in your own cloud storage. Nobody else, including the person hosting this page, can see it.
 
