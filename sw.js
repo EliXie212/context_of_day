@@ -1,5 +1,5 @@
 // Bump CACHE when you edit index.html so phones pick up the new version.
-const CACHE = 'tracker-v5';
+const CACHE = 'tracker-v7';
 const FILES = ['./', './index.html', './manifest.json', './icon-180.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
