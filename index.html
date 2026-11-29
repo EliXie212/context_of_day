@@ -13,12 +13,16 @@
 <style>
   :root {
     --bg: #f2efe6; --ink: #1c2622; --muted: #66706b; --line: #d6d2c4;
-    --accent: #1f3a34; --accent-ink: #f2efe6; --field: #fbfaf5;
+    --accent: #1f3a34; --accent-ink: #f2efe6; --field: #fbfaf5; --tint: #e0e5d6;
+    --c1: #1f3a34; --c2: #c9823a; --c3: #4f7ca8; --c4: #a85b6e;
+    --c5: #7c8f4b; --c6: #6b5b95; --c7: #3d8f86; --c8: #b2a05a;
   }
   @media (prefers-color-scheme: dark) {
     :root {
       --bg: #151b19; --ink: #e8e6dc; --muted: #8f9a95; --line: #2c3633;
-      --accent: #8fc4b0; --accent-ink: #11201b; --field: #1c2321;
+      --accent: #8fc4b0; --accent-ink: #11201b; --field: #1c2321; --tint: #243531;
+      --c1: #8fc4b0; --c2: #e0a15c; --c3: #7fa8d1; --c4: #d08a9c;
+      --c5: #a8bb73; --c6: #a493cc; --c7: #6fc0b6; --c8: #d4c27a;
     }
   }
   * { box-sizing: border-box; }
@@ -69,6 +73,34 @@
   .metrics li { padding: 10px 0; border-top: 1px solid var(--line); }
   .metrics .v { font-size: 1.3rem; }
   .metrics .n { color: var(--muted); font-size: .85rem; }
+  .rangebar { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .rangebar .sub { margin: 0; }
+  .cal { border: 1px solid var(--line); border-radius: 8px; padding: 12px; margin: 0 0 14px; background: var(--field); }
+  .presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+  .presets button { padding: 7px 10px; font-size: .85rem; }
+  .calhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+  .calhead button { width: 44px; padding: 4px 0; }
+  .calhead button:disabled { opacity: .35; }
+  .calgrid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+  .calgrid .dow { text-align: center; color: var(--muted); font-size: .8rem; padding: 4px 0; }
+  .calgrid button.day { font: inherit; font-size: .95rem; padding: 9px 0; border: 0; background: none; color: var(--ink); border-radius: 6px; position: relative; }
+  .calgrid button.day.in { background: var(--tint); border-radius: 0; }
+  .calgrid button.day.edge { background: var(--accent); color: var(--accent-ink); border-radius: 6px; }
+  .calgrid button.day.has::after { content: ''; position: absolute; left: 50%; bottom: 4px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: currentColor; opacity: .6; }
+  .calgrid button.day.today { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .calgrid button.day:disabled { color: var(--muted); opacity: .35; }
+  svg.viz { height: auto; margin-top: 8px; }
+  svg.viz .ax { fill: var(--muted); font-size: 9px; }
+  svg.viz .val { fill: var(--ink); font-size: 8px; }
+  svg.viz .bar { fill: var(--accent); }
+  svg.viz .axis { stroke: var(--line); stroke-width: 1; }
+  svg.viz .slice { stroke: var(--bg); stroke-width: 1; }
+  .pie { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 8px; }
+  svg.pieSvg { width: 120px; height: 120px; margin: 0; flex: none; }
+  .legend { list-style: none; padding: 0; margin: 0; flex: 1; min-width: 140px; font-size: .9rem; }
+  .metrics .legend li { display: flex; gap: 8px; align-items: center; padding: 2px 0; border: 0; }
+  .legend .sw { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .legend .pct { margin-left: auto; color: var(--muted); }
 </style>
 </head>
 <body>
@@ -85,6 +117,26 @@
 <svg id="chart" viewBox="0 0 300 150" preserveAspectRatio="none" role="img" aria-label="Trend chart"></svg>
 
 <h2>Metrics</h2>
+<div class="rangebar">
+  <button class="secondary" id="rangeBtn" aria-expanded="false" aria-controls="calPanel">All time</button>
+  <span class="sub" id="rangeNote"></span>
+</div>
+<div class="cal" id="calPanel" hidden>
+  <div class="presets">
+    <button class="secondary" data-p="all">All time</button>
+    <button class="secondary" data-p="7">Last 7 days</button>
+    <button class="secondary" data-p="30">Last 30 days</button>
+    <button class="secondary" data-p="month">This month</button>
+  </div>
+  <div class="calhead">
+    <button class="secondary" id="calPrev" aria-label="Previous month">&lsaquo;</button>
+    <strong id="calTitle"></strong>
+    <button class="secondary" id="calNext" aria-label="Next month">&rsaquo;</button>
+  </div>
+  <div class="calgrid" id="calGrid"></div>
+  <p class="sub" id="calHint"></p>
+  <button class="secondary" id="calDone">Done</button>
+</div>
 <ul class="metrics" id="metricsOut"></ul>
 <div class="row">
   <button class="secondary" id="importMetrics">Import metrics file</button>
@@ -413,6 +465,71 @@ function applyImport(plan, parsed) {
 }
 
 /* ============================================================
+   2c. Date range and chart helpers for the Metrics section
+   ============================================================ */
+const parseDay = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); };
+const addDays = (s, n) => { const d = parseDay(s); d.setDate(d.getDate() + n); return dayOf(d); };
+function daysBetween(from, to) {
+  const out = [];
+  for (let d = from, i = 0; d <= to && i < 5000; d = addDays(d, 1), i++) out.push(d);
+  return out;
+}
+function rangeLabel(mode, from, to) {
+  if (mode === 'all') return 'All time';
+  if (mode === 'day') return parseDay(from).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+  const f = (x, withYear) => parseDay(x).toLocaleDateString([], withYear ? { month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' });
+  return f(from, from.slice(0, 4) !== to.slice(0, 4)) + ' \u2013 ' + f(to, true);
+}
+
+// What the user picked in the calendar. mode "all" = everything up to today.
+const viewState = { mode: 'all', from: null, to: null };
+
+// Entries inside the picked range, plus the "view" object handed to compute().
+function buildView(state, all, today) {
+  let from, to, mode;
+  if (state.mode === 'range' && state.from && state.to) {
+    from = state.from; to = state.to; mode = from === to ? 'day' : 'range';
+  } else {
+    mode = 'all'; to = today; from = all.length ? all.map(r => r.date).sort()[0] : today;
+  }
+  const entries = mode === 'all' ? all : all.filter(r => r.date >= from && r.date <= to);
+  return { entries, view: { mode, from, to, today, days: daysBetween(from, to), all, label: rangeLabel(mode, from, to) } };
+}
+
+// Chart data: a list of { label, value } or an object { label: value }.
+function normalizeSeries(data) {
+  if (data && !Array.isArray(data) && typeof data === 'object') data = Object.entries(data).map(([label, value]) => ({ label, value }));
+  if (!Array.isArray(data)) return null;
+  const out = [];
+  for (const d of data) {
+    if (!d || typeof d !== 'object') return null;
+    const raw = d.value;
+    const v = raw === null || raw === undefined || raw === '' ? NaN : Number(raw);
+    out.push({ label: String(d.label ?? ''), value: Number.isFinite(v) ? v : null });
+  }
+  return out;
+}
+function pieSlices(series) {
+  const pos = series.filter(d => d.value !== null && d.value > 0);
+  const total = pos.reduce((a, d) => a + d.value, 0);
+  let angle = 0;
+  const slices = pos.map(d => {
+    const frac = d.value / total;
+    const sl = { label: d.label, value: d.value, frac, a0: angle, a1: angle + frac * 2 * Math.PI };
+    angle = sl.a1;
+    return sl;
+  });
+  return { total, slices };
+}
+function barScale(series) {
+  const vals = series.map(d => d.value).filter(v => v !== null);
+  if (!vals.length) return null;
+  const lo = Math.min(0, ...vals), hi = Math.max(0, ...vals);
+  return { lo, hi: hi === lo ? lo + 1 : hi };
+}
+const fmtNum = (v) => String(Number(v.toFixed(2)));
+
+/* ============================================================
    3. Form
    ============================================================ */
 const answers = {};      // what is typed in the form right now
@@ -640,11 +757,20 @@ function updateUndo() {
 
 /* ============================================================
    5b. Metrics: your own metric_compute.js runs in a background worker.
-   It must define compute(entries, prompts) and return a list of
-   { label, value, note? }.
+   compute(entries, quantities, view) returns a list of items:
+     { label, value, note? }                       a number or text
+     { label, display: 'bar', data: [...], note? } bar chart
+     { label, display: 'pie', data: [...], note? } pie chart
+   data is [{ label, value }] or { label: value }.
+   entries are already limited to the date range picked in the calendar.
    ============================================================ */
+function currentView() {
+  const all = load().map(r => ({ date: dayOf(r.ts), ...r })).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  return buildView(viewState, all, dayOf(new Date()));
+}
+
 function runCode(code, cb) {
-  const entries = load().map(r => ({ date: dayOf(r.ts), ...r }));
+  const { entries, view } = currentView();
   let url, w, finished = false, timer;
   const finish = (err, out) => {
     if (finished) return;
@@ -654,14 +780,98 @@ function runCode(code, cb) {
     cb(err, out);
   };
   try {
-    const src = code + '\n;self.onmessage = (e) => { try { postMessage({ ok: true, out: compute(e.data.entries, e.data.prompts) }); } catch (err) { postMessage({ ok: false, error: String(err) }); } };';
+    const src = code + '\n;self.onmessage = (e) => { try { postMessage({ ok: true, out: compute(e.data.entries, e.data.prompts, e.data.view) }); } catch (err) { postMessage({ ok: false, error: String(err) }); } };';
     url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
     w = new Worker(url);
   } catch (err) { finish(String(err)); return; }
   timer = setTimeout(() => finish('took longer than 5 seconds.'), 5000);
   w.onmessage = (e) => e.data.ok ? finish(null, e.data.out) : finish(e.data.error);
   w.onerror = (e) => finish(e.message || 'could not run the file.');
-  w.postMessage({ entries, prompts: PROMPTS });
+  w.postMessage({ entries, prompts: PROMPTS, view });
+}
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+function svgEl(name, attrs, text) {
+  const e = document.createElementNS(SVGNS, name);
+  for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+const truncate = (t, n) => (t.length > n ? t.slice(0, n - 1) + '\u2026' : t);
+function noteLine(msg) { const d = document.createElement('div'); d.className = 'n'; d.textContent = msg; return d; }
+
+function renderBar(series) {
+  const sc = barScale(series);
+  if (!sc) return noteLine('No data in this range.');
+  const W = 300, H = 170, L = 30, R = 6, T = 14, B = 26;
+  const pw = W - L - R, ph = H - T - B, n = series.length;
+  const y = (v) => T + ph - ((v - sc.lo) / (sc.hi - sc.lo)) * ph;
+  const zero = y(0);
+  const svg = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'viz', role: 'img', 'aria-label': 'Bar chart' });
+  svg.appendChild(svgEl('line', { x1: L, x2: W - R, y1: zero, y2: zero, class: 'axis' }));
+  svg.appendChild(svgEl('text', { x: L - 4, y: T + 3, 'text-anchor': 'end', class: 'ax' }, fmtNum(sc.hi)));
+  svg.appendChild(svgEl('text', { x: L - 4, y: zero + 3, 'text-anchor': 'end', class: 'ax' }, '0'));
+  if (sc.lo < 0) svg.appendChild(svgEl('text', { x: L - 4, y: T + ph, 'text-anchor': 'end', class: 'ax' }, fmtNum(sc.lo)));
+  const slot = pw / n, bw = Math.max(1.5, slot * 0.7), every = Math.max(1, Math.ceil(n / 8));
+  series.forEach((d, i) => {
+    const cx = L + slot * i + slot / 2;
+    if (d.value !== null) {
+      const y1 = y(d.value), top = Math.min(y1, zero), h = Math.max(Math.abs(y1 - zero), 0.5);
+      svg.appendChild(svgEl('rect', { x: cx - bw / 2, y: top, width: bw, height: h, class: 'bar' }));
+      if (n <= 10) svg.appendChild(svgEl('text', { x: cx, y: top - 3, 'text-anchor': 'middle', class: 'val' }, fmtNum(d.value)));
+    }
+    if (i % every === 0) svg.appendChild(svgEl('text', { x: cx, y: H - 10, 'text-anchor': 'middle', class: 'ax' }, truncate(d.label, n <= 8 ? 8 : 5)));
+  });
+  return svg;
+}
+
+function renderPie(series) {
+  const { slices } = pieSlices(series);
+  if (!slices.length) return noteLine('No data in this range.');
+  const wrap = document.createElement('div'); wrap.className = 'pie';
+  const svg = svgEl('svg', { viewBox: '0 0 120 120', class: 'viz pieSvg', role: 'img', 'aria-label': 'Pie chart' });
+  const cx = 60, cy = 60, r = 56;
+  const legend = document.createElement('ul'); legend.className = 'legend';
+  slices.forEach((sl, i) => {
+    const color = 'var(--c' + ((i % 8) + 1) + ')';
+    if (slices.length === 1) {
+      svg.appendChild(svgEl('circle', { cx, cy, r, style: 'fill:' + color }));
+    } else {
+      const pt = (a) => [(cx + r * Math.sin(a)).toFixed(2), (cy - r * Math.cos(a)).toFixed(2)];
+      const [x0, y0] = pt(sl.a0), [x1, y1] = pt(sl.a1);
+      svg.appendChild(svgEl('path', { d: 'M' + cx + ',' + cy + ' L' + x0 + ',' + y0 + ' A' + r + ',' + r + ' 0 ' + (sl.a1 - sl.a0 > Math.PI ? 1 : 0) + ' 1 ' + x1 + ',' + y1 + ' Z', style: 'fill:' + color, class: 'slice' }));
+    }
+    const li = document.createElement('li');
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = color;
+    const name = document.createElement('span'); name.textContent = sl.label + ' ' + fmtNum(sl.value);
+    const pct = document.createElement('span'); pct.className = 'pct'; pct.textContent = Math.round(sl.frac * 100) + '%';
+    li.append(sw, name, pct);
+    legend.appendChild(li);
+  });
+  wrap.append(svg, legend);
+  return wrap;
+}
+
+function renderMetric(m) {
+  const li = document.createElement('li');
+  const l = document.createElement('div'); l.textContent = m && m.label != null ? m.label : '';
+  li.appendChild(l);
+  const kind = m && m.display ? m.display : 'number';
+  if (kind === 'bar' || kind === 'pie') {
+    const series = normalizeSeries(m.data);
+    if (!series) li.appendChild(noteLine('A ' + kind + ' chart needs "data": a list of { label, value }.'));
+    else li.appendChild(kind === 'bar' ? renderBar(series) : renderPie(series));
+  } else if (kind === 'number') {
+    const v = document.createElement('div'); v.className = 'v';
+    let val = m ? m.value : '';
+    if (typeof val === 'number') val = Number.isFinite(val) ? Number(val.toFixed(2)) : '\u2014';
+    v.textContent = val ?? '\u2014';
+    li.appendChild(v);
+  } else {
+    li.appendChild(noteLine('Unknown display "' + kind + '". Use number, bar or pie.'));
+  }
+  if (m && m.note) li.appendChild(noteLine(m.note));
+  return li;
 }
 
 function showMetricsError(msg) {
@@ -672,24 +882,92 @@ function showMetricsError(msg) {
 
 function showMetrics(out) {
   const ul = $('metricsOut'); ul.innerHTML = '';
-  if (!Array.isArray(out)) { showMetricsError('compute() must return a list of { label, value } items.'); return; }
+  if (!Array.isArray(out)) { showMetricsError('compute() must return a list of items like { label, value }.'); return; }
   if (!out.length) { ul.innerHTML = '<li class="n">No results yet.</li>'; return; }
-  for (const m of out) {
-    const li = document.createElement('li');
-    const l = document.createElement('div'); l.textContent = m && m.label != null ? m.label : '';
-    const v = document.createElement('div'); v.className = 'v';
-    let val = m ? m.value : '';
-    if (typeof val === 'number') val = Number.isFinite(val) ? Number(val.toFixed(2)) : '\u2014';
-    v.textContent = val ?? '\u2014';
-    li.append(l, v);
-    if (m && m.note) { const n = document.createElement('div'); n.className = 'n'; n.textContent = m.note; li.appendChild(n); }
-    ul.appendChild(li);
-  }
+  for (const m of out) ul.appendChild(renderMetric(m));
 }
 
 function updateMetrics() {
+  const n = currentView().entries.length;
+  $('rangeNote').textContent = n + (n === 1 ? ' entry' : ' entries');
   if (!metricsCode) { $('metricsOut').innerHTML = '<li class="n">No metrics file loaded. Import one to see results here.</li>'; return; }
   runCode(metricsCode, (err, out) => err ? showMetricsError(err) : showMetrics(out));
+}
+
+/* ----- calendar ----- */
+let calMonth = (() => { const d = new Date(); return { y: d.getFullYear(), m: d.getMonth() }; })();
+let picking = false;   // true after the first tap, while waiting for the end of a range
+
+function viewLabel() {
+  return viewState.mode === 'all' ? 'All time' : rangeLabel(viewState.from === viewState.to ? 'day' : 'range', viewState.from, viewState.to);
+}
+function renderCal() {
+  const first = new Date(calMonth.y, calMonth.m, 1, 12);
+  $('calTitle').textContent = first.toLocaleDateString([], { month: 'long', year: 'numeric' });
+  const now = new Date();
+  $('calNext').disabled = calMonth.y * 12 + calMonth.m >= now.getFullYear() * 12 + now.getMonth();
+  const grid = $('calGrid'); grid.innerHTML = '';
+  for (const w of ['S', 'M', 'T', 'W', 'T', 'F', 'S']) {
+    const c = document.createElement('div'); c.className = 'dow'; c.textContent = w; c.setAttribute('aria-hidden', 'true'); grid.appendChild(c);
+  }
+  for (let i = 0; i < first.getDay(); i++) grid.appendChild(document.createElement('div'));
+  const dim = new Date(calMonth.y, calMonth.m + 1, 0).getDate();
+  const logged = new Set(load().map(r => dayOf(r.ts)));
+  const today = dayOf(now);
+  const ranged = viewState.mode === 'range';
+  for (let d = 1; d <= dim; d++) {
+    const ds = dayOf(new Date(calMonth.y, calMonth.m, d, 12));
+    const b = document.createElement('button'); b.type = 'button';
+    const edge = ranged && (ds === viewState.from || ds === viewState.to);
+    b.className = 'day' + (ranged && ds >= viewState.from && ds <= viewState.to ? ' in' : '') + (edge ? ' edge' : '') +
+      (logged.has(ds) ? ' has' : '') + (ds === today ? ' today' : '');
+    b.textContent = d;
+    b.disabled = ds > today;
+    b.setAttribute('aria-label', parseDay(ds).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + (logged.has(ds) ? ', has an entry' : ''));
+    b.setAttribute('aria-pressed', String(edge));
+    b.onclick = () => pickDay(ds);
+    grid.appendChild(b);
+  }
+}
+function afterViewChange(close) {
+  $('rangeBtn').textContent = viewLabel();
+  $('calHint').textContent = picking ? 'Now tap the last day, or tap the same day again for a single day.' : 'Tap a day, then tap another day to pick a range.';
+  renderCal(); updateMetrics();
+  if (close) setPanel(false);
+}
+function setPanel(open) {
+  $('calPanel').hidden = !open;
+  $('rangeBtn').setAttribute('aria-expanded', String(open));
+  if (open) renderCal();
+}
+function pickDay(ds) {
+  if (!picking) { viewState.mode = 'range'; viewState.from = viewState.to = ds; picking = true; }
+  else {
+    const a = viewState.from;
+    viewState.from = ds < a ? ds : a; viewState.to = ds < a ? a : ds;
+    picking = false;
+  }
+  afterViewChange(false);
+}
+function setPreset(kind) {
+  const today = dayOf(new Date());
+  picking = false;
+  if (kind === 'all') { viewState.mode = 'all'; viewState.from = viewState.to = null; }
+  else {
+    viewState.mode = 'range'; viewState.to = today;
+    viewState.from = kind === 'month' ? today.slice(0, 8) + '01' : addDays(today, -(Number(kind) - 1));
+    const t = parseDay(today); calMonth = { y: t.getFullYear(), m: t.getMonth() };
+  }
+  afterViewChange(true);
+}
+function initCalendar() {
+  $('rangeBtn').onclick = () => setPanel($('calPanel').hidden);
+  $('calDone').onclick = () => setPanel(false);
+  $('calPrev').onclick = () => { const d = new Date(calMonth.y, calMonth.m - 1, 1); calMonth = { y: d.getFullYear(), m: d.getMonth() }; renderCal(); };
+  $('calNext').onclick = () => { const d = new Date(calMonth.y, calMonth.m + 1, 1); calMonth = { y: d.getFullYear(), m: d.getMonth() }; renderCal(); };
+  document.querySelectorAll('#calPanel [data-p]').forEach(b => { b.onclick = () => setPreset(b.dataset.p); });
+  $('rangeBtn').textContent = viewLabel();
+  $('calHint').textContent = 'Tap a day, then tap another day to pick a range.';
 }
 
 /* ============================================================
@@ -750,7 +1028,7 @@ $('resetPrompts').onclick = () => {
   if (!confirm('Go back to the default prompts? Your saved entries are kept.')) return;
   snapshot(); localStorage.removeItem(PKEY); applyPrompts(); toast('Default prompts restored.');
 };
-loadToday(); renderForm(); refresh(); renderArchives(); updateUndo();
+initCalendar(); loadToday(); renderForm(); refresh(); renderArchives(); updateUndo();
 // If the app stays open past midnight, start a fresh day when it comes back into view.
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && dayOf(new Date()) !== currentDay) {
