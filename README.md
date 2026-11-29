@@ -1,7 +1,7 @@
 # Context
 
 A small web app for your iPhone home screen that logs your own daily numbers, using questions and units you define in a file.
-Data stays on your phone; you back it up by exporting a CSV to any cloud storage that appears in the iPhone Files app (iCloud Drive, Google Drive, Dropbox, OneDrive, and so on).
+Data (both what types of numbers and measurements) stays on your phone; you back it up by exporting a CSV to any cloud storage that appears in the iPhone Files app (iCloud Drive, Google Drive, Dropbox, OneDrive, and so on).
 
 ## Use the hosted version
 
