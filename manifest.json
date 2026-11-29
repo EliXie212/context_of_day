@@ -1,0 +1,13 @@
+{
+  "name": "Tracker",
+  "short_name": "Tracker",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f2efe6",
+  "theme_color": "#1f3a34",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

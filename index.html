@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tracker">
+<meta name="theme-color" content="#1f3a34">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<title>Tracker</title>
+<style>
+  :root {
+    --bg: #f2efe6; --ink: #1c2622; --muted: #66706b; --line: #d6d2c4;
+    --accent: #1f3a34; --accent-ink: #f2efe6; --field: #fbfaf5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151b19; --ink: #e8e6dc; --muted: #8f9a95; --line: #2c3633;
+      --accent: #8fc4b0; --accent-ink: #11201b; --field: #1c2321;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.45 ui-serif, Georgia, serif;
+    padding: env(safe-area-inset-top) 18px calc(env(safe-area-inset-bottom) + 24px);
+    max-width: 560px; margin-inline: auto;
+  }
+  h1 { font-size: 1.6rem; margin: 22px 0 4px; }
+  h2 { font-size: 1.1rem; margin: 34px 0 10px; }
+  .sub { color: var(--muted); margin: 0 0 18px; font-size: .95rem; }
+  .q { margin: 0 0 20px; }
+  label.t { display: block; margin-bottom: 6px; }
+  input[type=number], input[type=text], select {
+    width: 100%; font: inherit; padding: 11px 12px; color: var(--ink);
+    background: var(--field); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .opts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .opts button {
+    font: inherit; padding: 10px 16px; min-width: 48px; color: var(--ink);
+    background: var(--field); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .opts button[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .primary {
+    width: 100%; font: inherit; font-weight: 600; padding: 14px; margin-top: 6px;
+    background: var(--accent); color: var(--accent-ink); border: 0; border-radius: 6px;
+  }
+  .secondary {
+    font: inherit; padding: 10px 14px; background: none; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 6px;
+  }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .row { display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+  svg { width: 100%; height: 150px; display: block; margin-top: 10px; }
+  .log { list-style: none; padding: 0; margin: 0; }
+  .log li { padding: 10px 0; border-top: 1px solid var(--line); font-size: .95rem; }
+  .log .d { color: var(--muted); font-size: .85rem; }
+  .log button { float: right; background: none; border: 0; color: var(--muted); font: inherit; font-size: .85rem; }
+  .toast { color: var(--accent); min-height: 1.4em; margin: 10px 0 0; }
+  .empty { color: var(--muted); }
+</style>
+</head>
+<body>
+
+<h1>Today</h1>
+<p class="sub" id="today"></p>
+
+<div id="form"></div>
+<button class="primary" id="save">Save entry</button>
+<p class="toast" id="toast" role="status"></p>
+
+<h2>Trend</h2>
+<select id="metric" aria-label="Metric to chart"></select>
+<svg id="chart" viewBox="0 0 300 150" preserveAspectRatio="none" role="img" aria-label="Trend chart"></svg>
+
+<h2>Data</h2>
+<div class="row">
+  <button class="secondary" id="export">Export CSV to Files</button>
+  <span class="sub" id="count" style="margin:0"></span>
+</div>
+
+<h2>Recent entries</h2>
+<ul class="log" id="log"></ul>
+
+<script>
+/* ============================================================
+   1. EDIT THIS: your prompts.
+   type: 'scale' | 'number' | 'choice' | 'text'
+   showIf: optional function that gets the answers so far.
+   ============================================================ */
+const PROMPTS = [
+  { id: 'mood',     label: 'Mood (1 low, 5 high)', type: 'scale', min: 1, max: 5 },
+  { id: 'mood_why', label: 'What is dragging it down?', type: 'text', showIf: a => a.mood && a.mood < 3 },
+  { id: 'sleep',    label: 'Hours slept', type: 'number', step: 0.5 },
+  { id: 'exercise', label: 'Exercise', type: 'choice', options: ['None', 'Light', 'Hard'] },
+  { id: 'notes',    label: 'Anything else?', type: 'text' },
+];
+
+/* ============================================================
+   2. Storage (browser only; export regularly as your backup)
+   ============================================================ */
+const KEY = 'tracker.entries.v1';
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+const store = (rows) => localStorage.setItem(KEY, JSON.stringify(rows));
+
+/* ============================================================
+   3. Form
+   ============================================================ */
+const answers = {};
+const $ = (id) => document.getElementById(id);
+const formEl = $('form');
+
+function renderForm() {
+  formEl.innerHTML = '';
+  for (const p of PROMPTS) {
+    if (p.showIf && !p.showIf(answers)) { delete answers[p.id]; continue; }
+    const wrap = document.createElement('div');
+    wrap.className = 'q';
+    const lab = document.createElement('label');
+    lab.className = 't'; lab.textContent = p.label; wrap.appendChild(lab);
+
+    if (p.type === 'scale' || p.type === 'choice') {
+      const box = document.createElement('div'); box.className = 'opts';
+      const values = p.type === 'scale'
+        ? Array.from({ length: p.max - p.min + 1 }, (_, i) => p.min + i)
+        : p.options;
+      for (const v of values) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = v;
+        b.setAttribute('aria-pressed', answers[p.id] === v);
+        b.onclick = () => { answers[p.id] = answers[p.id] === v ? undefined : v; renderForm(); };
+        box.appendChild(b);
+      }
+      wrap.appendChild(box);
+    } else {
+      const inp = document.createElement('input');
+      inp.type = p.type === 'number' ? 'number' : 'text';
+      if (p.type === 'number') { inp.step = p.step || 1; inp.inputMode = 'decimal'; }
+      inp.value = answers[p.id] ?? '';
+      inp.oninput = () => {
+        answers[p.id] = p.type === 'number' ? (inp.value === '' ? undefined : Number(inp.value)) : inp.value;
+      };
+      lab.htmlFor = inp.id = 'f_' + p.id;
+      wrap.appendChild(inp);
+    }
+    formEl.appendChild(wrap);
+  }
+}
+
+$('save').onclick = () => {
+  const entry = { ts: new Date().toISOString() };
+  for (const p of PROMPTS) if (answers[p.id] !== undefined && answers[p.id] !== '') entry[p.id] = answers[p.id];
+  if (Object.keys(entry).length === 1) { toast('Answer at least one prompt first.'); return; }
+  const rows = load(); rows.push(entry); store(rows);
+  for (const k in answers) delete answers[k];
+  renderForm(); refresh(); toast('Saved.');
+};
+
+function toast(msg) { $('toast').textContent = msg; setTimeout(() => { $('toast').textContent = ''; }, 3000); }
+
+/* ============================================================
+   4. Chart + log
+   ============================================================ */
+function numericIds() { return PROMPTS.filter(p => p.type === 'scale' || p.type === 'number').map(p => p.id); }
+
+function drawChart() {
+  const id = $('metric').value;
+  const pts = load().filter(r => typeof r[id] === 'number').slice(-30);
+  const svg = $('chart');
+  if (pts.length < 2) { svg.innerHTML = '<text x="150" y="80" text-anchor="middle" fill="currentColor" font-size="11" opacity=".6">Need 2+ entries</text>'; return; }
+  const vals = pts.map(r => r[id]);
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const x = i => 10 + i * (280 / (pts.length - 1));
+  const y = v => 135 - ((v - lo) / (hi - lo)) * 120;
+  const path = pts.map((r, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(r[id]).toFixed(1)}`).join(' ');
+  svg.innerHTML =
+    `<path d="${path}" fill="none" stroke="var(--accent)" stroke-width="2" vector-effect="non-scaling-stroke"/>` +
+    `<text x="10" y="12" font-size="9" fill="var(--muted)">${hi}</text>` +
+    `<text x="10" y="148" font-size="9" fill="var(--muted)">${lo}</text>`;
+}
+
+function renderLog() {
+  const rows = load();
+  $('count').textContent = rows.length + (rows.length === 1 ? ' entry' : ' entries');
+  const ul = $('log'); ul.innerHTML = '';
+  if (!rows.length) { ul.innerHTML = '<li class="empty">No entries yet. Fill in the prompts above and save.</li>'; return; }
+  rows.slice(-10).reverse().forEach(r => {
+    const li = document.createElement('li');
+    const parts = PROMPTS.filter(p => r[p.id] !== undefined).map(p => `${p.label.split(' (')[0]}: ${r[p.id]}`);
+    const del = document.createElement('button'); del.textContent = 'Delete';
+    del.onclick = () => { if (confirm('Delete this entry?')) { store(load().filter(x => x.ts !== r.ts)); refresh(); } };
+    const d = document.createElement('div'); d.className = 'd';
+    d.textContent = new Date(r.ts).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    li.append(del, d, document.createTextNode(parts.join(', ')));
+    ul.appendChild(li);
+  });
+}
+
+function refresh() { renderLog(); drawChart(); }
+
+/* ============================================================
+   5. CSV export -> iOS share sheet -> Save to Files -> OneDrive
+   ============================================================ */
+function toCSV(rows) {
+  const ids = [...new Set([...PROMPTS.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts');
+  const cols = ['ts', ...ids];
+  const esc = v => v === undefined ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+  return [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n');
+}
+
+$('export').onclick = async () => {
+  const rows = load();
+  if (!rows.length) { toast('Nothing to export yet.'); return; }
+  const name = 'tracker-' + new Date().toISOString().slice(0, 10) + '.csv';
+  const file = new File([toCSV(rows)], name, { type: 'text/csv' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({ files: [file] });
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(file); a.download = name; a.click();
+    }
+  } catch (e) { if (e.name !== 'AbortError') toast('Export failed: ' + e.message); }
+};
+
+/* ============================================================
+   6. Init
+   ============================================================ */
+$('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
+const sel = $('metric');
+numericIds().forEach(id => { const o = document.createElement('option'); o.value = id; o.textContent = PROMPTS.find(p => p.id === id).label.split(' (')[0]; sel.appendChild(o); });
+sel.onchange = drawChart;
+renderForm(); refresh();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
