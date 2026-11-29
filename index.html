@@ -58,6 +58,7 @@
   .log li { padding: 10px 0; border-top: 1px solid var(--line); font-size: .95rem; }
   .log .d { color: var(--muted); font-size: .85rem; }
   .log button { float: right; background: none; border: 0; color: var(--muted); font: inherit; font-size: .85rem; }
+  .log button.act { color: var(--ink); text-decoration: underline; margin-left: 14px; }
   .toast { color: var(--accent); min-height: 1.4em; margin: 10px 0 0; }
   .empty { color: var(--muted); }
   .qty { display: flex; gap: 10px; }
@@ -97,12 +98,19 @@
   <span class="sub" id="count" style="margin:0"></span>
 </div>
 
-<h2>Prompts</h2>
-<p class="sub">Load your own prompts from a prompts.json file (for example in OneDrive). They stay on this phone.</p>
+<div id="archivesBox" hidden>
+  <h2>Archived CSV files</h2>
+  <p class="sub">Older entries set aside when a quantity changed meaning or a new start_new_csv label was imported. Export each one to Files to keep it.</p>
+  <ul class="log" id="archives"></ul>
+</div>
+
+<h2>Quantities of measure</h2>
+<p class="sub">Load your own quantities from a quantities_of_measure.json file (for example in OneDrive). They stay on this phone.</p>
 <div class="row">
-  <button class="secondary" id="importPrompts">Import prompts file</button>
+  <button class="secondary" id="importPrompts">Import quantities file</button>
   <button class="secondary" id="resetPrompts">Reset to defaults</button>
 </div>
+<button class="secondary" id="undoImport" style="margin-top:10px" hidden>Undo last import</button>
 <input type="file" id="promptsFile" accept=".json,application/json" hidden>
 
 <h2>Recent entries</h2>
@@ -110,19 +118,45 @@
 
 <script>
 /* ============================================================
-   1. Prompts. These are generic defaults. Your real prompts live in a
-   prompts.json file you import from Files (e.g. OneDrive), so they
-   never need to be in this public code.
-   type: 'scale' | 'number' | 'choice' | 'text' | 'quantity'
+   1. Quantities of measure. They live in the file you import, not here.
+   Each one has a permanent identity (id + type + unit). The app warns
+   you if a new file changes the type or unit of an id it already knows.
+
+   type: 'accumulate'  each save adds to the day's total
+         'reading'     one measurement per day (weight, sleep hours)
+         'scale'       buttons from min to max
+         'choice'      pick one of "options"
+         'text'        free text
+   unit: required for accumulate and reading, e.g. "min", "kg"
+   input (optional): boxes used to enter it, e.g. h and min. Exactly one
+         box has factor 1 and is named like the unit.
+   default (optional): what the CSV shows when nothing was logged.
+         "N/A" when left out.
    showIf (optional): { id: 'mood', lt: 3 }  (also gt, eq, neq)
+   replaces (optional): ["old_id"]  moves old entries to this id
+   The file is { "quantities_of_measure": [ ... ], "start_new_csv": "v2" }
    ============================================================ */
 const DEFAULT_PROMPTS = [
   { id: 'mood',  label: 'Mood (1 low, 5 high)', type: 'scale', min: 1, max: 5 },
   { id: 'notes', label: 'Notes', type: 'text' },
 ];
 const PKEY = 'tracker.prompts.v1';
+const unitsOf = (p) => p.input || [{ name: p.unit || '', factor: 1 }];
+const defaultOf = (p) => (p && p.default !== undefined ? p.default : 'N/A');
+
+// Definitions saved by an older version used "number" and "quantity" types.
+function upgradeLegacy(list) {
+  return list.map(p => {
+    if (p.type === 'number') return { ...p, type: 'reading', unit: p.unit || '' };
+    if (p.type === 'quantity') {
+      const { units, ...rest } = p;
+      return { ...rest, type: 'reading', input: units, unit: units.reduce((a, b) => (b.factor < a.factor ? b : a)).name };
+    }
+    return p;
+  });
+}
 function loadPrompts() {
-  try { const p = JSON.parse(localStorage.getItem(PKEY)); if (Array.isArray(p) && p.length) return p; } catch {}
+  try { const p = JSON.parse(localStorage.getItem(PKEY)); if (Array.isArray(p) && p.length) return upgradeLegacy(p); } catch {}
   return DEFAULT_PROMPTS;
 }
 let PROMPTS = loadPrompts();
@@ -139,20 +173,41 @@ function showing(p, a) {
   return true;
 }
 
+const TYPES = ['accumulate', 'scale', 'reading', 'choice', 'text'];
 function checkPrompts(list) {
-  if (!Array.isArray(list) || !list.length) return 'The file must contain a list of prompts.';
+  if (!Array.isArray(list) || !list.length) return 'The file needs a list of quantities_of_measure.';
   const seen = new Set();
+  const allIds = new Set(list.map(p => p && p.id));
+  const claimed = new Map();
   for (const [i, p] of list.entries()) {
-    const n = 'Prompt ' + (i + 1);
+    const n = 'Item ' + (i + 1) + (p && typeof p.id === 'string' ? ' ("' + p.id + '")' : '');
     if (!p || typeof p.id !== 'string' || !/^[A-Za-z0-9_]+$/.test(p.id)) return n + ': "id" must use letters, numbers or underscores.';
     if (p.id === 'ts' || p.id === 'date') return n + ': "ts" and "date" are reserved ids.';
     if (seen.has(p.id)) return n + ': duplicate id "' + p.id + '".';
     seen.add(p.id);
     if (typeof p.label !== 'string' || !p.label) return n + ': missing "label".';
-    if (!['scale', 'number', 'choice', 'text', 'quantity'].includes(p.type)) return n + ': "type" must be scale, number, choice, text or quantity.';
+    if (p.type === 'number' || p.type === 'quantity') return n + ': "' + p.type + '" is now "reading" (one measurement) or "accumulate" (adds up through the day). Add a "unit" too.';
+    if (!TYPES.includes(p.type)) return n + ': "type" must be accumulate, scale, reading, choice or text.';
+    if (p.type === 'accumulate' || p.type === 'reading') {
+      if (typeof p.unit !== 'string' || !p.unit.trim()) return n + ': needs a "unit", like "min" or "kg".';
+      if (p.input !== undefined) {
+        if (!Array.isArray(p.input) || !p.input.length || !p.input.every(u => u && typeof u.name === 'string' && u.name && typeof u.factor === 'number' && u.factor > 0)) return n + ': "input" needs boxes, each with a "name" and a positive "factor".';
+        const base = p.input.filter(u => u.factor === 1);
+        if (base.length !== 1 || base[0].name !== p.unit) return n + ': "input" needs exactly one box with factor 1, named like the unit "' + p.unit + '".';
+      }
+    }
     if (p.type === 'scale' && !(Number.isInteger(p.min) && Number.isInteger(p.max) && p.max > p.min && p.max - p.min <= 20)) return n + ': a scale needs whole-number "min" and "max".';
     if (p.type === 'choice' && !(Array.isArray(p.options) && p.options.length)) return n + ': a choice needs a list of "options".';
-    if (p.type === 'quantity' && !(Array.isArray(p.units) && p.units.length && p.units.every(u => u && typeof u.name === 'string' && u.name && typeof u.factor === 'number' && u.factor > 0))) return n + ': a quantity needs "units", each with a "name" and a positive "factor".';
+    if (p.default !== undefined && typeof p.default !== 'string' && typeof p.default !== 'number') return n + ': "default" must be text or a number.';
+    if (p.replaces !== undefined) {
+      if (!Array.isArray(p.replaces) || !p.replaces.every(x => typeof x === 'string' && /^[A-Za-z0-9_]+$/.test(x))) return n + ': "replaces" must be a list of old ids.';
+      for (const old of p.replaces) {
+        if (old === p.id) return n + ': "replaces" cannot include its own id.';
+        if (allIds.has(old)) return n + ': "replaces" lists "' + old + '", which is still in this file.';
+        if (claimed.has(old)) return n + ': "' + old + '" is already replaced by "' + claimed.get(old) + '".';
+        claimed.set(old, p.id);
+      }
+    }
   }
   return null;
 }
@@ -166,28 +221,29 @@ const store = (rows) => localStorage.setItem(KEY, JSON.stringify(rows));
 const MKEY = 'tracker.metrics.v1';
 let metricsCode = localStorage.getItem(MKEY) || '';
 
-// Quantity prompts store one number in the smallest unit (factor 1), e.g. minutes.
-// splitQuantity breaks it back into the units for display and editing.
-function splitQuantity(p, total) {
-  const out = p.units.map(() => '');
+// Accumulate and reading values are stored as one number in the unit
+// (e.g. minutes). splitUnits breaks it into input boxes (h + min) and back.
+function splitUnits(units, total) {
+  const out = units.map(() => '');
   if (typeof total !== 'number') return out;
-  const order = p.units.map((u, i) => i).sort((a, b) => p.units[b].factor - p.units[a].factor);
+  const order = units.map((u, i) => i).sort((a, b) => units[b].factor - units[a].factor);
   let rem = total;
   order.forEach((i, k) => {
-    const f = p.units[i].factor;
+    const f = units[i].factor;
     if (k === order.length - 1) { out[i] = Math.round(rem / f * 100) / 100; }
     else { const n = Math.floor(rem / f + 1e-9); out[i] = n; rem -= n * f; }
   });
   return out;
 }
 function fmtVal(p, v) {
-  if (p.type === 'quantity' && typeof v === 'number') {
-    const parts = splitQuantity(p, v);
-    const order = p.units.map((u, i) => i).sort((a, b) => p.units[b].factor - p.units[a].factor);
-    const txt = order.filter(i => parts[i] !== 0 && parts[i] !== '').map(i => parts[i] + ' ' + p.units[i].name).join(' ');
-    return txt || '0 ' + p.units[order[order.length - 1]].name;
+  if ((p.type === 'accumulate' || p.type === 'reading') && typeof v === 'number') {
+    const units = unitsOf(p);
+    const parts = splitUnits(units, v);
+    const order = units.map((u, i) => i).sort((a, b) => units[b].factor - units[a].factor);
+    const part = (i) => parts[i] + (units[i].name ? ' ' + units[i].name : '');
+    const txt = order.filter(i => parts[i] !== 0 && parts[i] !== '').map(part).join(' ');
+    return txt || part(order[order.length - 1]);
   }
-  if (p.type === 'number' && p.unit) return v + ' ' + p.unit;
   return v;
 }
 // Local calendar day (YYYY-MM-DD) for a timestamp, so "today" follows your timezone.
@@ -197,17 +253,184 @@ const dayOf = (iso) => {
 };
 
 /* ============================================================
+   2b. Changes to quantities: identity check, renames ("replaces"),
+   new CSV files, backup and undo
+   ============================================================ */
+const CKEY = 'tracker.csvlabel.v1';    // last "start_new_csv" label applied
+const AKEY = 'tracker.archives.v1';    // archived entries from earlier CSVs
+const BKEY = 'tracker.backup.v1';      // one-step backup taken before imports
+const RKEY = 'tracker.registry.v1';    // every id ever accepted -> {type, unit, range}
+const SNAP_KEYS = [KEY, PKEY, AKEY, CKEY, RKEY];
+const loadArchives = () => { try { return JSON.parse(localStorage.getItem(AKEY)) || []; } catch { return []; } };
+
+function snapshot() {
+  const items = {};
+  for (const k of SNAP_KEYS) items[k] = localStorage.getItem(k);
+  localStorage.setItem(BKEY, JSON.stringify({ at: new Date().toISOString(), items }));
+  updateUndo();
+}
+
+// The part of a definition that must stay the same for old data to keep its meaning.
+function sigOf(p) {
+  const measured = p.type === 'accumulate' || p.type === 'reading';
+  return { type: p.type, unit: measured ? p.unit || '' : '', min: p.type === 'scale' ? p.min : null, max: p.type === 'scale' ? p.max : null };
+}
+function diffSig(a, b) {
+  const out = [];
+  if (a.type !== b.type) out.push('type ' + a.type + ' \u2192 ' + b.type);
+  if ((a.unit || '') !== (b.unit || '')) out.push('unit ' + (a.unit || 'none') + ' \u2192 ' + (b.unit || 'none'));
+  if (a.type === 'scale' && b.type === 'scale' && (a.min !== b.min || a.max !== b.max)) out.push('range ' + a.min + '-' + a.max + ' \u2192 ' + b.min + '-' + b.max);
+  return out;
+}
+function loadRegistry() {
+  let r = {};
+  try { r = JSON.parse(localStorage.getItem(RKEY)) || {}; } catch {}
+  const hadCustom = !!localStorage.getItem(PKEY);
+  const entries = load();
+  for (const p of PROMPTS) if (!(p.id in r) && (hadCustom || entries.some(e => p.id in e))) r[p.id] = sigOf(p);
+  return r;
+}
+
+// Accepts a list, { prompts: [...] }, or { quantities_of_measure: [...], start_new_csv: "label" }.
+function parsePromptsFile(data) {
+  if (Array.isArray(data)) return { prompts: data, label: null };
+  const list = data && typeof data === 'object' ? (data.quantities_of_measure || data.prompts) : null;
+  if (Array.isArray(list)) {
+    const l = data.start_new_csv;
+    if (l !== undefined && (typeof l !== 'string' || !l.trim())) return { error: '"start_new_csv" must be a text label, like "v2".' };
+    return { prompts: list, label: l ? l.trim() : null };
+  }
+  return { error: 'The file needs a "quantities_of_measure" list.' };
+}
+
+// Works out what an import would do, without changing anything.
+function planImport(parsed) {
+  const today = dayOf(new Date());
+  const entries = load();
+  const registry = loadRegistry();
+
+  // 1. Identity check against everything accepted before.
+  const warnings = [];
+  for (const p of parsed.prompts) {
+    for (const ref of [p.id, ...(p.replaces || [])]) {
+      const old = registry[ref];
+      if (!old) continue;
+      const diffs = diffSig(old, sigOf(p));
+      if (diffs.length) warnings.push({ id: p.id, from: ref, diffs, affected: entries.filter(r => ref in r).length });
+    }
+  }
+  const breaking = warnings.some(w => w.affected > 0);
+
+  // 2. Which entries move to an archive.
+  const labelNew = !!parsed.label && parsed.label !== localStorage.getItem(CKEY);
+  const newCSV = labelNew || breaking;
+  const archived = !newCSV ? [] : breaking ? entries.slice() : entries.filter(r => dayOf(r.ts) < today);
+  const live = (!newCSV ? entries : breaking ? [] : entries.filter(r => dayOf(r.ts) >= today)).map(r => ({ ...r }));
+
+  // 3. Renames (replaces) on the entries that stay.
+  const hadCustom = !!localStorage.getItem(PKEY);
+  const oldIds = PROMPTS.map(p => p.id);
+  const renames = [];
+  for (const p of parsed.prompts) {
+    for (const old of p.replaces || []) {
+      let moved = 0, clashes = 0;
+      for (const r of live) {
+        if (!(old in r)) continue;
+        if (p.id in r) clashes++; else r[p.id] = r[old];
+        delete r[old]; moved++;
+      }
+      if (moved || (hadCustom && oldIds.includes(old))) renames.push({ from: old, to: p.id, moved, clashes });
+    }
+  }
+  const newIds = parsed.prompts.map(p => p.id);
+  const replacedFrom = new Set(renames.map(r => r.from));
+  const replacedTo = new Set(renames.map(r => r.to));
+  const removed = hadCustom ? oldIds.filter(id => !newIds.includes(id) && !replacedFrom.has(id)) : [];
+  const added = hadCustom ? newIds.filter(id => !oldIds.includes(id) && !replacedTo.has(id)) : [];
+
+  let range = '';
+  if (archived.length) {
+    const days = archived.map(r => dayOf(r.ts)).sort();
+    range = days[0] === days[days.length - 1] ? days[0] : days[0] + ' to ' + days[days.length - 1];
+  }
+  return {
+    live, archived, renames, removed, added, warnings, breaking, newCSV, range,
+    label: parsed.label || 'auto ' + today,
+    count: parsed.prompts.length,
+    changesData: warnings.length > 0 || renames.some(r => r.moved > 0) || archived.length > 0,
+  };
+}
+
+function describePlan(plan) {
+  const L = [plan.warnings.length ? 'Warning: this changes what a quantity means.' : 'Apply these changes?', ''];
+  for (const w of plan.warnings) {
+    const name = w.from === w.id ? w.id : w.from + ' (renamed to ' + w.id + ')';
+    L.push('\u26A0 ' + name + ': ' + w.diffs.join('; ') + '. ' +
+      (w.affected ? w.affected + (w.affected === 1 ? ' entry holds' : ' entries hold') + ' the old values, and they are not converted.' : 'No saved entries use it yet.'));
+  }
+  for (const r of plan.renames) {
+    L.push('\u2022 Renamed: ' + r.from + ' \u2192 ' + r.to + ' (' + r.moved + (r.moved === 1 ? ' entry' : ' entries') +
+      (r.clashes ? '; ' + r.clashes + ' already had ' + r.to + ', so that value is kept' : '') + ')');
+  }
+  if (plan.archived.length) {
+    const n = plan.archived.length + (plan.archived.length === 1 ? ' entry' : ' entries');
+    L.push(plan.breaking
+      ? '\u2022 New CSV: all ' + n + ' (' + plan.range + ') move to an archived file, so old and new units never share a file.'
+      : '\u2022 New CSV: ' + n + ' (' + plan.range + ") move to an archived file. Today's entry stays in the new CSV.");
+  }
+  if (plan.removed.length) L.push('\u2022 Not in the file anymore: ' + plan.removed.join(', ') + ' (old data is kept)');
+  if (plan.added.length) L.push('\u2022 New: ' + plan.added.join(', '));
+  L.push('', 'A backup is saved first, so you can undo.');
+  return L.join('\n');
+}
+
+function summaryLine(plan) {
+  const bits = ['Loaded ' + plan.count + ' quantities.'];
+  const moved = plan.renames.reduce((n, r) => n + r.moved, 0);
+  if (moved) bits.push(moved + ' values renamed.');
+  if (plan.archived.length) bits.push(plan.archived.length + ' entries archived.');
+  if (plan.added.length) bits.push('New: ' + plan.added.join(', ') + '.');
+  if (plan.removed.length) bits.push('Not in file: ' + plan.removed.join(', ') + '.');
+  return bits.join(' ');
+}
+
+function applyImport(plan, parsed) {
+  snapshot();
+  const registry = loadRegistry();
+  for (const p of parsed.prompts) registry[p.id] = sigOf(p);
+  if (plan.newCSV) {
+    if (plan.archived.length) {
+      const arch = loadArchives();
+      arch.push({ label: plan.label, archivedAt: new Date().toISOString(), prompts: PROMPTS, entries: plan.archived });
+      localStorage.setItem(AKEY, JSON.stringify(arch));
+    }
+  }
+  if (parsed.label) localStorage.setItem(CKEY, parsed.label);
+  localStorage.setItem(RKEY, JSON.stringify(registry));
+  store(plan.live);
+  localStorage.setItem(PKEY, JSON.stringify(parsed.prompts));
+  applyPrompts(); renderArchives();
+}
+
+/* ============================================================
    3. Form
    ============================================================ */
-const answers = {};
+const answers = {};      // what is typed in the form right now
+const todayTotals = {};  // accumulate totals already saved today
+const setMode = {};      // accumulate ids being edited as a new total instead of an addition
 const $ = (id) => document.getElementById(id);
 let currentDay = dayOf(new Date());
 // Fill the form with today's saved entry (if any) so a second save updates it.
 function loadToday() {
-  for (const k in answers) delete answers[k];
+  for (const o of [answers, todayTotals, setMode]) for (const k in o) delete o[k];
   currentDay = dayOf(new Date());
   const t = load().find(r => dayOf(r.ts) === currentDay);
-  if (t) for (const k in t) if (k !== 'ts') answers[k] = t[k];
+  if (!t) return;
+  for (const k in t) {
+    if (k === 'ts') continue;
+    const p = PROMPTS.find(x => x.id === k);
+    if (p && p.type === 'accumulate') todayTotals[k] = t[k]; else answers[k] = t[k];
+  }
 }
 const formEl = $('form');
 
@@ -218,7 +441,7 @@ function renderForm() {
     const wrap = document.createElement('div');
     wrap.className = 'q';
     const lab = document.createElement('label');
-    lab.className = 't'; lab.textContent = p.type === 'number' && p.unit ? p.label + ' (' + p.unit + ')' : p.label; wrap.appendChild(lab);
+    lab.className = 't'; lab.textContent = p.label; wrap.appendChild(lab);
 
     if (p.type === 'scale' || p.type === 'choice') {
       const box = document.createElement('div'); box.className = 'opts';
@@ -233,19 +456,28 @@ function renderForm() {
         box.appendChild(b);
       }
       wrap.appendChild(box);
-    } else if (p.type === 'quantity') {
+    } else if (p.type === 'reading' || p.type === 'accumulate') {
+      const units = unitsOf(p);
+      const acc = p.type === 'accumulate';
+      if (acc) {
+        const note = document.createElement('div'); note.className = 'sub'; note.style.margin = '0 0 8px';
+        note.textContent = todayTotals[p.id] !== undefined ? 'So far today: ' + fmtVal(p, todayTotals[p.id]) : 'Nothing logged yet today.';
+        wrap.appendChild(note);
+        lab.textContent = p.label + (setMode[p.id] ? ' (set new total)' : ' (add)');
+      }
+      const initial = acc && setMode[p.id] ? (answers[p.id] ?? todayTotals[p.id]) : answers[p.id];
+      const parts = splitUnits(units, initial);
       const box = document.createElement('div'); box.className = 'qty';
-      const parts = splitQuantity(p, answers[p.id]);
       const inputs = [];
-      p.units.forEach((u, i) => {
+      units.forEach((u, i) => {
         const f = document.createElement('div'); f.className = 'qf';
         const inp = document.createElement('input');
-        inp.type = 'number'; inp.min = 0; inp.step = 'any'; inp.inputMode = 'decimal';
+        inp.type = 'number'; inp.min = 0; inp.step = units.length === 1 && p.step ? p.step : 'any'; inp.inputMode = 'decimal';
         inp.value = parts[i];
-        inp.setAttribute('aria-label', p.label + ' ' + u.name);
+        inp.setAttribute('aria-label', p.label + (u.name ? ' ' + u.name : ''));
         inp.oninput = () => {
           const any = inputs.some(x => x.value !== '');
-          const total = inputs.reduce((sum, x, j) => sum + (Number(x.value) || 0) * p.units[j].factor, 0);
+          const total = inputs.reduce((sum, x, j) => sum + (Number(x.value) || 0) * units[j].factor, 0);
           answers[p.id] = any ? Math.round(total * 1e4) / 1e4 : undefined;
         };
         inputs.push(inp);
@@ -253,6 +485,12 @@ function renderForm() {
         f.append(inp, span); box.appendChild(f);
       });
       wrap.appendChild(box);
+      if (acc && todayTotals[p.id] !== undefined) {
+        const tg = document.createElement('button'); tg.type = 'button'; tg.className = 'secondary'; tg.style.marginTop = '8px';
+        tg.textContent = setMode[p.id] ? 'Add instead' : 'Set total instead';
+        tg.onclick = () => { setMode[p.id] = !setMode[p.id]; delete answers[p.id]; renderForm(); };
+        wrap.appendChild(tg);
+      }
     } else {
       const inp = document.createElement('input');
       inp.type = p.type === 'number' ? 'number' : 'text';
@@ -268,16 +506,29 @@ function renderForm() {
   }
 }
 
-$('save').onclick = () => {
+// Builds today's entry from the form. Accumulate quantities add to today's saved total.
+function buildEntry() {
   const entry = { ts: new Date().toISOString() };
-  for (const p of PROMPTS) if (answers[p.id] !== undefined && answers[p.id] !== '') entry[p.id] = answers[p.id];
-  if (Object.keys(entry).length === 1) { toast('Answer at least one prompt first.'); return; }
+  for (const p of PROMPTS) {
+    if (p.type === 'accumulate') {
+      const base = todayTotals[p.id], amt = answers[p.id];
+      let val = base;
+      if (amt !== undefined) val = setMode[p.id] ? amt : (base || 0) + amt;
+      if (val !== undefined) entry[p.id] = Math.round(val * 1e4) / 1e4;
+    } else if (answers[p.id] !== undefined && answers[p.id] !== '') entry[p.id] = answers[p.id];
+  }
+  return entry;
+}
+
+$('save').onclick = () => {
+  const entry = buildEntry();
+  if (Object.keys(entry).length === 1) { toast('Answer at least one quantity first.'); return; }
   const day = dayOf(entry.ts);
   const rows = load();
   const i = rows.findIndex(r => dayOf(r.ts) === day);
   if (i >= 0) rows[i] = entry; else rows.push(entry);
   store(rows);
-  renderForm(); refresh();
+  loadToday(); renderForm(); refresh();
   toast(i >= 0 ? "Updated today's entry." : 'Saved.');
 };
 
@@ -286,7 +537,7 @@ function toast(msg) { $('toast').textContent = msg; setTimeout(() => { $('toast'
 /* ============================================================
    4. Chart + log
    ============================================================ */
-function numericIds() { return PROMPTS.filter(p => p.type === 'scale' || p.type === 'number' || p.type === 'quantity').map(p => p.id); }
+function numericIds() { return PROMPTS.filter(p => p.type === 'scale' || p.type === 'reading' || p.type === 'accumulate').map(p => p.id); }
 
 function drawChart() {
   const id = $('metric').value;
@@ -327,19 +578,19 @@ function refresh() { renderLog(); drawChart(); updateMetrics(); }
 /* ============================================================
    5. CSV export -> iOS share sheet -> Save to Files -> OneDrive
    ============================================================ */
-function toCSV(rows) {
-  const ids = [...new Set([...PROMPTS.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts' && k !== 'date');
+function toCSV(rows, plist = PROMPTS) {
+  const ids = [...new Set([...plist.map(p => p.id), ...rows.flatMap(r => Object.keys(r))])].filter(k => k !== 'ts' && k !== 'date');
   rows = rows.map(r => ({ date: dayOf(r.ts), ...r }));
+  const byId = Object.fromEntries(plist.map(p => [p.id, p]));
+  const head = (c) => { const p = byId[c]; return p && (p.type === 'accumulate' || p.type === 'reading') && p.unit ? c + ' (' + p.unit + ')' : c; };
   const cols = ['date', 'ts', ...ids];
-  const esc = v => v === undefined ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
-  return [cols.join(','), ...rows.map(r => cols.map(c => esc(r[c])).join(','))].join('\n');
+  const esc = v => /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v);
+  const cell = (r, c) => r[c] === undefined ? defaultOf(byId[c]) : r[c];
+  return [cols.map(head).map(esc).join(','), ...rows.map(r => cols.map(c => esc(cell(r, c))).join(','))].join('\n');
 }
 
-$('export').onclick = async () => {
-  const rows = load();
-  if (!rows.length) { toast('Nothing to export yet.'); return; }
-  const name = 'tracker.csv';
-  const file = new File([toCSV(rows)], name, { type: 'text/csv' });
+async function shareCSV(text, name) {
+  const file = new File([text], name, { type: 'text/csv' });
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       await navigator.share({ files: [file] });
@@ -348,7 +599,44 @@ $('export').onclick = async () => {
       a.href = URL.createObjectURL(file); a.download = name; a.click();
     }
   } catch (e) { if (e.name !== 'AbortError') toast('Export failed: ' + e.message); }
+}
+
+$('export').onclick = () => {
+  const rows = load();
+  if (!rows.length) { toast('Nothing to export yet.'); return; }
+  shareCSV(toCSV(rows), 'tracker.csv');
 };
+
+function renderArchives() {
+  const arch = loadArchives();
+  $('archivesBox').hidden = !arch.length;
+  const ul = $('archives'); ul.innerHTML = '';
+  arch.forEach((a, i) => {
+    const days = a.entries.map(r => dayOf(r.ts)).sort();
+    const first = days[0], last = days[days.length - 1];
+    const li = document.createElement('li');
+    const del = document.createElement('button'); del.className = 'act'; del.textContent = 'Delete';
+    del.onclick = () => {
+      if (!confirm('Delete this archive from the phone? Only do this after exporting it.')) return;
+      const list = loadArchives(); list.splice(i, 1); localStorage.setItem(AKEY, JSON.stringify(list)); renderArchives();
+    };
+    const ex = document.createElement('button'); ex.className = 'act'; ex.textContent = 'Export';
+    ex.onclick = () => shareCSV(toCSV(a.entries, a.prompts), 'tracker_archive_' + first + '_to_' + last + '.csv');
+    const d = document.createElement('div'); d.className = 'd';
+    d.textContent = 'Archived when starting "' + a.label + '"';
+    li.append(del, ex, d, document.createTextNode(first + ' to ' + last + ' (' + a.entries.length + (a.entries.length === 1 ? ' entry' : ' entries') + ')'));
+    ul.appendChild(li);
+  });
+}
+
+function updateUndo() {
+  const raw = localStorage.getItem(BKEY);
+  const b = $('undoImport');
+  b.hidden = !raw;
+  if (raw) {
+    try { b.textContent = 'Undo import from ' + new Date(JSON.parse(raw).at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }); } catch {}
+  }
+}
 
 /* ============================================================
    5b. Metrics: your own metric_compute.js runs in a background worker.
@@ -411,7 +699,7 @@ $('today').textContent = new Date().toLocaleDateString([], { weekday: 'long', mo
 const sel = $('metric');
 function buildMetricSelect() {
   sel.innerHTML = '';
-  numericIds().forEach(id => { const o = document.createElement('option'); o.value = id; const p = PROMPTS.find(x => x.id === id); let t = p.label.split(' (')[0]; if (p.type === 'quantity') t += ' (' + p.units.reduce((a, b) => b.factor < a.factor ? b : a).name + ')'; o.textContent = t; sel.appendChild(o); });
+  numericIds().forEach(id => { const o = document.createElement('option'); o.value = id; const p = PROMPTS.find(x => x.id === id); let t = p.label.split(' (')[0]; if (p.unit && (p.type === 'reading' || p.type === 'accumulate')) t += ' (' + p.unit + ')'; o.textContent = t; sel.appendChild(o); });
 }
 sel.onchange = drawChart;
 buildMetricSelect();
@@ -421,12 +709,26 @@ $('importPrompts').onclick = () => $('promptsFile').click();
 $('promptsFile').onchange = async (e) => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
-  let list;
-  try { list = JSON.parse(await f.text()); } catch { toast('Could not read that file. Check that it is valid JSON.'); return; }
-  const err = checkPrompts(list);
+  let data;
+  try { data = JSON.parse(await f.text()); } catch { toast('Could not read that file. Check that it is valid JSON.'); return; }
+  const parsed = parsePromptsFile(data);
+  if (parsed.error) { toast(parsed.error); return; }
+  const err = checkPrompts(parsed.prompts);
   if (err) { toast(err); return; }
-  localStorage.setItem(PKEY, JSON.stringify(list));
-  applyPrompts(); toast('Loaded ' + list.length + ' prompts.');
+  const plan = planImport(parsed);
+  if (plan.changesData && !confirm(describePlan(plan))) { toast('Import cancelled. Nothing changed.'); return; }
+  applyImport(plan, parsed);
+  toast(summaryLine(plan));
+};
+$('undoImport').onclick = () => {
+  const raw = localStorage.getItem(BKEY);
+  if (!raw) return;
+  const snap = JSON.parse(raw);
+  const when = new Date(snap.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (!confirm('Restore prompts and entries to how they were before the import on ' + when + '?\n\nEntries you saved or edited since then will be lost, so export first if unsure.')) return;
+  for (const k of SNAP_KEYS) { const v = snap.items[k]; if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); }
+  localStorage.removeItem(BKEY);
+  applyPrompts(); renderArchives(); updateUndo(); toast('Import undone.');
 };
 $('importMetrics').onclick = () => $('metricsFile').click();
 $('metricsFile').onchange = async (e) => {
@@ -446,9 +748,9 @@ $('removeMetrics').onclick = () => {
 };
 $('resetPrompts').onclick = () => {
   if (!confirm('Go back to the default prompts? Your saved entries are kept.')) return;
-  localStorage.removeItem(PKEY); applyPrompts(); toast('Default prompts restored.');
+  snapshot(); localStorage.removeItem(PKEY); applyPrompts(); toast('Default prompts restored.');
 };
-loadToday(); renderForm(); refresh();
+loadToday(); renderForm(); refresh(); renderArchives(); updateUndo();
 // If the app stays open past midnight, start a fresh day when it comes back into view.
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && dayOf(new Date()) !== currentDay) {
