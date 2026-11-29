@@ -195,4 +195,4 @@ function compute(entries) {
 - **Hosted version.** If you use a version hosted by someone else, you are trusting that person not to publish harmful code, because the app's code runs on your phone. It may change or disappear without notice.
 - **Metrics files run code.** A metrics file is JavaScript that runs inside the app. Only import files you wrote or fully trust. You are responsible for what you import.
 - **No affiliation.** This project is independent. It is not affiliated with, endorsed by, or sponsored by Apple, GitHub, Microsoft, Google, Dropbox, or any other company mentioned. All trademarks belong to their owners.
-- **Reuse.** If you want others to be able to copy or modify this project, add a `LICENSE` file (for example MIT) to the repository. Without one, the default is that all rights are reserved.
+- **Reuse.** The code is released under MIT License.
