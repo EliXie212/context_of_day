@@ -3,6 +3,20 @@
 A small web app for your iPhone home screen that logs your own daily numbers, using questions and units you define in a file.
 Data stays on your phone; you back it up by exporting a CSV to any cloud storage that appears in the iPhone Files app (iCloud Drive, Google Drive, Dropbox, OneDrive, and so on).
 
+## Use the hosted version
+
+You don't need your own repo or a GitHub account. Open this link in **Safari on your iPhone** and tap **Share → Add to Home Screen**:
+
+**https://YOUR-USERNAME.github.io/YOUR-REPO/**
+
+Then go straight to [section 2](#2-set-up-quantities-of-measure). Everything you enter, import, and export stays on your own phone and in your own cloud storage. Nobody else, including the person hosting this page, can see it.
+
+Things to know before relying on the hosted version:
+
+- The host can update the app for everyone at once, and can rename, move, or take down the page at any time. If that happens, an installed copy keeps working offline for a while and may stop loading after that.
+- If you want stable behavior or control over updates, host your own copy (section 1). You can also fork this repository and turn on Pages for your fork.
+- Export a CSV regularly. That file is your backup.
+
 ## What's in this folder
 
 | File | Purpose |
@@ -12,7 +26,9 @@ Data stays on your phone; you back it up by exporting a CSV to any cloud storage
 
 Your own quantities file and metrics file are **not** part of the app. Keep them in your cloud storage and import them on the phone, so they never appear in a public repo.
 
-## 1. Add it as a web app
+## 1. Host your own copy (optional)
+
+Skip this section if you are using the hosted version above.
 
 1. Create a free GitHub account, then a new **Public** repository with a plain name (for example `notes-app`).
 2. In the repo, choose **Add file → Upload files** and drag in the five app files: `index.html`, `manifest.json`, `sw.js`, `icon-180.png`, `icon-512.png`. Drag the files themselves, not a folder. Click **Commit changes**.
@@ -170,3 +186,13 @@ function compute(entries) {
 | Import says "Item 3 ..." | The message names the quantity and the rule it broke. Fix that item and import again. |
 | Metrics show an error | The message comes from your file. Check ids and that every `entries` value is checked with `typeof`. |
 | Import warning about a changed unit | Expected. Confirm to archive old entries, or cancel and keep the old unit. |
+
+## Disclaimer
+- **No warranty.** The app, the examples, and this documentation are provided "as is", without warranty of any kind, express or implied. You use them at your own risk, and the author is not liable for any loss or damage that results.
+- **Not professional advice.** Metrics are simple calculations on what you type in. They can contain mistakes and are not medical, health, financial, or other professional advice. Don't use them to make important decisions without checking them yourself.
+- **Your data can be lost.** Entries live in your browser's storage on your phone. Deleting the home-screen icon, clearing website data, iOS storage cleanup, a bug, or an update can erase them. Export a CSV regularly and keep your own backups. The undo feature is a convenience, not a guarantee.
+- **Privacy.** The app does not send your entries, quantities, or metrics anywhere, and has no accounts or analytics. The page itself is served by GitHub Pages, and GitHub (and your network) may record ordinary web-request information, such as your IP address, when the page loads. Files you save to cloud storage are governed by that provider's terms and privacy policy.
+- **Hosted version.** If you use a version hosted by someone else, you are trusting that person not to publish harmful code, because the app's code runs on your phone. It may change or disappear without notice.
+- **Metrics files run code.** A metrics file is JavaScript that runs inside the app. Only import files you wrote or fully trust. You are responsible for what you import.
+- **No affiliation.** This project is independent. It is not affiliated with, endorsed by, or sponsored by Apple, GitHub, Microsoft, Google, Dropbox, or any other company mentioned. All trademarks belong to their owners.
+- **Reuse.** If you want others to be able to copy or modify this project, add a `LICENSE` file (for example MIT) to the repository. Without one, the default is that all rights are reserved.
