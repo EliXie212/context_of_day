@@ -1,13 +1,13 @@
 # Context
 
 A small web app for your iPhone home screen that logs your own daily numbers, using questions and units you define in a file.
-Data (both what types of numbers and measurements) stays on your phone; you back it up by exporting a CSV to any cloud storage that appears in the iPhone Files app (iCloud Drive, Google Drive, Dropbox, OneDrive, and so on).
+Data stays on your phone; you back it up by exporting a CSV to any cloud storage that appears in the iPhone Files app (iCloud Drive, Google Drive, Dropbox, OneDrive, and so on).
 
 ## Use the hosted version
 
 You don't need your own repo or a GitHub account. Open this link in **Safari on your iPhone** and tap **Share → Add to Home Screen**:
 
-**https://elixie212.github.io/context_of_day/**
+**https://YOUR-USERNAME.github.io/YOUR-REPO/**
 
 Then go straight to [section 2](#2-set-up-quantities-of-measure). Everything you enter, import, and export stays on your own phone and in your own cloud storage. Nobody else, including the person hosting this page, can see it.
 
@@ -22,6 +22,7 @@ Things to know before relying on the hosted version:
 | File | Purpose |
 |---|---|
 | `index.html`, `manifest.json`, `sw.js`, `icon-180.png`, `icon-512.png` | The app. These are the only files you host. |
+| `LICENSE` | The MIT License. |
 | `examples/` | Four sample files (two for quantities, two for metrics). Copy and edit them; don't rely on them being in the repo. |
 
 Your own quantities file and metrics file are **not** part of the app. Keep them in your cloud storage and import them on the phone, so they never appear in a public repo.
@@ -39,7 +40,7 @@ Skip this section if you are using the hosted version above.
 
 **Privacy.** The site is public, but it contains only the app code (and a generic Mood/Notes starter). Your quantities, metrics, and entries stay on your phone and in your own cloud storage. The page includes a `noindex` tag, which asks search engines not to list it. This is a request, not a lock.
 
-**Updating the app.** Edit or replace the file in GitHub, then change the `CACHE` name in `sw.js` (for example `tracker-v8` to `tracker-v9`) so phones pick up the change. Close and reopen the app once or twice. Your imports and entries are not affected.
+**Updating the app.** Edit or replace the file in GitHub, then change the `CACHE` name in `sw.js` (for example `tracker-v10` to `tracker-v11`) so phones pick up the change. Close and reopen the app once or twice. Your imports and entries are not affected.
 
 ## 2. Set up quantities of measure
 
@@ -53,11 +54,23 @@ A **quantity of measure** is one thing you track each day. They are defined in a
     { "id": "screen_time", "label": "Screen time", "type": "accumulate", "unit": "min",
       "input": [ { "name": "h", "factor": 60 }, { "name": "min", "factor": 1 } ] }
   ],
-  "start_new_csv": "v2"
+  "start_new_csv": "v2",
+  "timezone": "America/New_York",
+  "day_starts_at": "00:00"
 }
 ```
 
-`start_new_csv` is optional. A plain list of quantities is also accepted.
+Only `quantities_of_measure` is required. A plain list of quantities is also accepted.
+
+### File-level settings
+
+| Setting | Meaning |
+|---|---|
+| `start_new_csv` | A label such as `"v2"`. See "What the app protects" below. |
+| `timezone` | The time zone that decides when a new day starts, such as `America/New_York` (Eastern time, which is EST in winter and EDT in summer). Use `Etc/GMT+5` for a fixed EST all year, or `local` for the phone's own time zone. Default: the phone's time zone. |
+| `day_starts_at` | The 24-hour time a new day begins, `00:00` (midnight) by default. Use `12:00` if your day should roll over at noon. |
+
+Each entry remembers the day it was saved under, so changing these settings later does not move old entries.
 
 ### Fields
 
@@ -77,13 +90,17 @@ A **quantity of measure** is one thing you track each day. They are defined in a
 
 ### Types
 
-| Type | Behavior |
-|---|---|
-| `accumulate` | Each save **adds** to today's total (log 30 min, later 45 min, and the day shows 75). **Set total instead** overwrites it. |
-| `reading` | One measurement per day, such as weight or hours slept. |
-| `scale` | Buttons from `min` to `max`. |
-| `choice` | Pick one of `options`. |
-| `text` | Free text. |
+Every quantity has its own action and its own confirmation message. There is no global Save button, and each quantity shows its current value before you change it.
+
+| Type | What you see | What you do |
+|---|---|---|
+| `accumulate` | **Total today**, for example `45 min` | Enter an amount and tap **Add**. A message confirms it, such as "Added 30 min. Total today: 75 min." **Undo** reverses the last add. **Set total instead** replaces the total, and **Clear** returns it to the default. |
+| `reading` | **Current**, for example `7.5 hrs` | One value per day. Enter it and tap **Save** (or **Update** to change it). **Clear** removes it. |
+| `scale` | **Current**, with that button highlighted | Tap a button to set it. Tapping another changes it. **Clear** removes it. |
+| `choice` | **Current**, with that option highlighted | Same as a scale. |
+| `text` | **Current**, for example `09:30` | Type and tap **Save** or **Update**, or press Enter. **Clear** removes it. |
+
+A quantity nothing has been saved for shows its default, `N/A` unless you set `default`.
 
 Accumulate and reading values are stored as a single number in the `unit`. With the example above, 2 h 15 min is stored as `135`.
 
@@ -124,52 +141,95 @@ The app remembers the **id, type, unit, and scale range** of every quantity it h
 
 ## 3. Set up metric computation
 
-A metrics file is a small JavaScript file that reads your saved entries and returns numbers to display under **Metrics**.
+A metrics file is a small JavaScript file that reads your saved entries and returns results to display under **Metrics**. Each result can be a number, a bar chart, or a pie chart.
+
+### Choosing the dates
+
+The button above the metrics (it starts as **All time**) opens a calendar:
+
+- **Presets:** All time, Last 7 days, Last 30 days, This month.
+- **One day:** tap a day, then tap the same day again.
+- **A range:** tap the first day, then the last day. You can go back through earlier months with the arrows.
+- Small dots mark days that have an entry. Future days can't be picked.
+
+Metrics are recalculated for the chosen dates, and the number of entries in range is shown next to the button. The choice resets to All time when you reopen the app.
 
 ### Contract
 
 Define one function:
 
 ```js
-function compute(entries, quantities) {
-  return [ { label: 'Days logged', value: entries.length, note: 'optional text' } ];
+function compute(entries, quantities, view) {
+  return [ { label: 'Days logged', value: entries.length, note: view.label } ];
 }
 ```
 
-- `entries`: one object per day, oldest first, with `date` (`2026-11-28`), `ts`, and one key per quantity that was logged, for example `{ date: '2026-11-28', mood: 4, sleep: 7.5, screen_time: 135 }`. Quantities not logged that day are **missing**, so check `typeof value === 'number'` before averaging. (The CSV shows these as `N/A`.)
+- `entries`: only the days inside the chosen range, oldest first, each with `date` (`2026-11-28`), `ts`, and one key per quantity that was logged, for example `{ date: '2026-11-28', mood: 4, sleep: 7.5, screen_time: 135 }`. Quantities not logged that day are **missing**, so check `typeof value === 'number'` before averaging. (The CSV shows these as `N/A`.)
 - `quantities`: your definitions (`id`, `type`, `unit`, `label`), if you want to format values.
-- Return a list of `{ label, value, note }`. `value` can be a number or text; `note` is optional.
+- `view`: information about the chosen range.
+
+| `view` field | Meaning |
+|---|---|
+| `label` | The range as text, such as `All time` or `Nov 20 – Nov 28, 2026`. |
+| `mode` | `all`, `range`, or `day`. |
+| `from`, `to` | First and last date of the range (`YYYY-MM-DD`). For All time, `from` is your first entry and `to` is today. |
+| `days` | Every date in the range, including days with no entry. Handy for charts with gaps. |
+| `today` | Today's date. |
+| `all` | Your full history, in case you want to compare the range with other periods. |
+
+If your metrics need "the last 7 days", count back from `view.to` rather than from today's date, so they still make sense when you look at an earlier period.
+
+### Display types
+
+Return a list. Each item is one of the following, and `note` is always optional.
+
+| Display | Item | Notes |
+|---|---|---|
+| number (default) | `{ label, value, note }` | `value` can be a number or text. Numbers are rounded to 2 decimals. |
+| bar chart | `{ label, display: 'bar', data, note }` | One bar per item in `data`. A `value` of `null` leaves a gap. Negative values are supported. Labels are thinned out automatically when there are many bars. |
+| pie chart | `{ label, display: 'pie', data, note }` | One slice per item with a positive value. A legend shows each value and its percentage. |
+
+`data` is either a list such as `[{ label: 'Mon', value: 3 }, { label: 'Tue', value: 5 }]` or an object such as `{ Light: 3, Hard: 2 }`. If a chart item is malformed, the app shows a short message for that item and still displays the rest.
 
 ### Importing
 
 1. Save the file in your cloud storage.
 2. Tap **Import metrics file** and choose it. The app test-runs it first and keeps it only if it works.
-3. Metrics refresh each time you save, delete an entry, or open the app. **Remove** clears the file.
+3. Metrics refresh each time you save, delete an entry, change the date range, or open the app. **Remove** clears the file.
 
 The code runs in a background worker with a 5-second limit, so a bad loop can't freeze the app. Only import metrics files you wrote or fully trust. After renaming a quantity, update its id in your metrics file; errors show in the Metrics section.
 
 ### Examples
 
-`examples/metric_compute_basic.js`
+`examples/metric_compute_basic.js` (works with `quantities_basic.json`): three numbers and a bar chart of mood by day.
 
 ```js
-function compute(entries) {
+function compute(entries, quantities, view) {
   const nums = (key) => entries.map(e => e[key]).filter(v => typeof v === 'number');
   const avg = (list) => (list.length ? list.reduce((a, b) => a + b, 0) / list.length : null);
 
   return [
-    { label: 'Days logged', value: entries.length },
-    { label: 'Average sleep', value: avg(nums('sleep')), note: 'hours, all time' },
-    { label: 'Average mood', value: avg(nums('mood')), note: 'out of 5, all time' },
+    { label: 'Days logged', value: entries.length, note: view.label },
+    { label: 'Average sleep', value: avg(nums('sleep')), note: 'hours' },
+    { label: 'Average mood', value: avg(nums('mood')), note: 'out of 5' },
+    {
+      label: 'Mood by day',
+      display: 'bar',
+      data: entries.slice(-14).map(e => ({ label: e.date.slice(8), value: typeof e.mood === 'number' ? e.mood : null })),
+      note: 'last 14 logged days in the range',
+    },
   ];
 }
 ```
 
-`examples/metric_compute_full.js` works with `quantities_full.json`. It covers the last 7 days (days logged, average screen time as hours and minutes, average sleep) and compares average mood on 7+ hours of sleep against less.
+`examples/metric_compute_full.js` (works with `quantities_full.json`): days logged out of the days in range, average screen time as hours and minutes, average sleep, a bar chart of screen time per day, a pie chart of exercise levels, and a comparison of average mood on 7+ hours of sleep against less.
 
 ## 4. Daily use and backups
 
-- The app keeps **one row per day**. Saving again the same day updates that row, and the form is prefilled with what you entered.
+- The app keeps **one row per day**. Every Add, Save, tap, or Clear writes to today's row straight away, so nothing waits for a Save button.
+- **A new day** starts at the time set by `timezone` and `day_starts_at`. Everything then shows its default (`N/A`), and the previous day's row stays as it was.
+- **Unsaved typing is saved automatically at the new day.** Anything you typed but did not Add or Save is kept as a draft, and when the day changes it is saved to the day it was typed on (added for accumulate quantities, set for the rest). A message tells you when this happens.
+- The rollover happens while the app is open. If the app is closed at that moment, it happens the next time you open it. iOS does not let a home-screen app run at midnight, but nothing is lost, because drafts are stored on the phone as you type.
 - Tap **Export CSV to Files**, choose **Save to Files**, pick a folder in your cloud storage, and **Replace** the existing `tracker.csv` if asked. Each export contains your full history.
 - CSV columns are `date`, `ts`, then one column per quantity, with units in the header, such as `screen_time (min)`. Missing values show as `N/A`.
 - Entries live in the app's browser storage until you export. Removing the home-screen icon or clearing website data deletes them, so export regularly.
@@ -182,12 +242,16 @@ function compute(entries) {
 | Problem | Try |
 |---|---|
 | App looks empty | You may be in Safari, not the home-screen icon. They keep separate storage. |
+| A new day didn't start | It starts while the app is open or the next time you open it. Check the line under the date, which shows the time zone and start time in use. |
 | Changes to the app don't show | Bump `CACHE` in `sw.js`, then close and reopen the app a couple of times. |
 | Import says "Item 3 ..." | The message names the quantity and the rule it broke. Fix that item and import again. |
 | Metrics show an error | The message comes from your file. Check ids and that every `entries` value is checked with `typeof`. |
 | Import warning about a changed unit | Expected. Confirm to archive old entries, or cancel and keep the old unit. |
 
 ## Disclaimer
+
+This is a personal project shared in plain-language terms. It is not legal advice, and you may want a lawyer's help if you need formal terms.
+
 - **No warranty.** The app, the examples, and this documentation are provided "as is", without warranty of any kind, express or implied. You use them at your own risk, and the author is not liable for any loss or damage that results.
 - **Not professional advice.** Metrics are simple calculations on what you type in. They can contain mistakes and are not medical, health, financial, or other professional advice. Don't use them to make important decisions without checking them yourself.
 - **Your data can be lost.** Entries live in your browser's storage on your phone. Deleting the home-screen icon, clearing website data, iOS storage cleanup, a bug, or an update can erase them. Export a CSV regularly and keep your own backups. The undo feature is a convenience, not a guarantee.
@@ -195,4 +259,4 @@ function compute(entries) {
 - **Hosted version.** If you use a version hosted by someone else, you are trusting that person not to publish harmful code, because the app's code runs on your phone. It may change or disappear without notice.
 - **Metrics files run code.** A metrics file is JavaScript that runs inside the app. Only import files you wrote or fully trust. You are responsible for what you import.
 - **No affiliation.** This project is independent. It is not affiliated with, endorsed by, or sponsored by Apple, GitHub, Microsoft, Google, Dropbox, or any other company mentioned. All trademarks belong to their owners.
-- **Reuse.** The code is released under MIT License.
+- **Reuse.** The code is released under the MIT License (see the `LICENSE` file), which lets others copy, modify, and share it as long as the copyright notice is kept.
